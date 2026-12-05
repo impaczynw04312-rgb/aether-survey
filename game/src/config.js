@@ -12,26 +12,36 @@ export const DEFAULT_SEED = 20261204;
 
 export const SHIP = {
   radius: 13,
-  accel: 280,
-  maxSpeed: 210,
-  drag: 1.1,
-  turnSpeed: 3.2,
+  accel: 205,
+  maxSpeed: 128,
+  drag: 0.85,
+  turnSpeed: 2.9,
   /** Fuel burned per second of main thrust. */
-  fuelPerSecond: 3.4,
+  fuelPerSecond: 5.6,
   /** Fuel burned by one scan. */
-  scanFuel: 4,
+  scanFuel: 5,
+  /** Seconds a scan must channel in range before the body is charted. */
+  scanSeconds: 2.1,
   /** Fuel burned by one second of autopilot thrust (same as manual thrust). */
   autoFuelPerSecond: 2.6,
 };
 
 export const FUEL_START = 100;
-export const SCAN_RANGE = 78;
+export const OXYGEN_START = 100;
+/** Oxygen drains slowly even while drifting, so a route is a time decision too. */
+export const OXYGEN_PER_SECOND = 0.9;
+export const HULL_START = 100;
+export const SCAN_RANGE = 86;
+/** Long-range scanner upgrade (chart 3 bodies): scan from further away. */
+export const SCAN_RANGE_UPGRADED = 128;
 export const CRYSTAL_VALUE = 25;
 export const PLANET_SCORE = 100;
 export const ANOMALY_SCORE = 150;
 export const FUEL_BONUS_PER_UNIT = 10;
+/** Charting this many bodies unlocks each ship upgrade, in order. */
+export const UPGRADE_AT = [3, 6];
 
-export const LOG_PANEL = { x: 968, width: 312, top: 64, maxEntries: 7 };
+export const LOG_PANEL = { x: 968, width: 312, top: 64, maxEntries: 6 };
 
 export const PALETTE = {
   backdrop: '#05070f',
@@ -49,6 +59,10 @@ export const PALETTE = {
   accent: '#7fb2ff',
   danger: '#ff5a4e',
   scan: '#7CFC9A',
+  oxygen: '#5ec8ff',
+  hull: '#b8e986',
+  contract: '#ff9de2',
+  route: '#ffd67e',
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
