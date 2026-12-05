@@ -5,8 +5,8 @@
 // about screens or sound. The sector is rebuilt from the same seed on every reset, so a
 // fresh game — and every staged screenshot — always plays the same sector.
 import {
-  ANOMALY_SCORE, CRYSTAL_VALUE, FIELD, FUEL_START, FUEL_BONUS_PER_UNIT, LOG_PANEL,
-  PLANET_SCORE, SCAN_RANGE, SHIP,
+  ANOMALY_SCORE, CRYSTAL_VALUE, FIELD, FUEL_START, FUEL_BONUS_PER_UNIT, HULL_START, LOG_PANEL,
+  OXYGEN_PER_SECOND, OXYGEN_START, PLANET_SCORE, SCAN_RANGE, SCAN_RANGE_UPGRADED, SHIP, UPGRADE_AT,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -20,21 +20,28 @@ export const EVENT_LOW_FUEL = 32;
 const SUN = { x: 560, y: 340, radius: 46 };
 
 const PLANET_DEFS = [
-  { name: 'Virelia', kind: 'desert world', base: '#c98a4b', light: '#eec084', dark: '#7a4e22', ring: false, r: 34 },
-  { name: 'Kessho', kind: 'ice world', base: '#a8d8f0', light: '#eef8ff', dark: '#5d8aa8', ring: true, r: 30 },
-  { name: 'Talmar', kind: 'jungle world', base: '#4f9e58', light: '#8fd694', dark: '#245c2e', ring: false, r: 38 },
-  { name: 'Ostryn', kind: 'volcanic world', base: '#a84a34', light: '#ff9a66', dark: '#571d10', ring: false, r: 28 },
-  { name: 'Pyralis', kind: 'gas giant', base: '#d8a05c', light: '#f6dd9e', dark: '#8a5c26', ring: true, r: 52 },
-  { name: 'Nerev', kind: 'ocean world', base: '#3c7ab8', light: '#8fc4ee', dark: '#1d4266', ring: false, r: 36 },
+  { name: 'Virelia', kind: 'desert world', base: '#c98a4b', light: '#eec084', dark: '#7a4e22', ring: false, r: 34, temp: '41°C', grav: '0.8g', atmo: 'thin CO₂', yield: 'silica dunes', moon: false },
+  { name: 'Kessho', kind: 'ice world', base: '#a8d8f0', light: '#eef8ff', dark: '#5d8aa8', ring: true, r: 30, temp: '−84°C', grav: '0.6g', atmo: 'nitrogen frost', yield: 'water ice +14 O₂', moon: true },
+  { name: 'Talmar', kind: 'jungle world', base: '#4f9e58', light: '#8fd694', dark: '#245c2e', ring: false, r: 38, temp: '27°C', grav: '1.0g', atmo: 'oxygen-rich', yield: 'canopy O₂ +20', moon: false },
+  { name: 'Ostryn', kind: 'volcanic world', base: '#a84a34', light: '#ff9a66', dark: '#571d10', ring: false, r: 28, temp: '612°C', grav: '1.2g', atmo: 'sulphur ash', yield: 'obsidian + Aether', moon: false },
+  { name: 'Pyralis', kind: 'gas giant', base: '#d8a05c', light: '#f6dd9e', dark: '#8a5c26', ring: true, r: 52, temp: '−108°C', grav: '2.4g', atmo: 'hydrogen storms', yield: 'helium-3 +16 fuel', moon: true },
+  { name: 'Nerev', kind: 'ocean world', base: '#3c7ab8', light: '#8fc4ee', dark: '#1d4266', ring: false, r: 36, temp: '14°C', grav: '0.9g', atmo: 'sea-spray O₂', yield: 'plankton O₂ +20', moon: true },
 ];
 
 const ANOMALY_DEFS = [
-  { name: 'The Whisper Nebula', kind: 'anomaly', desc: 'a violet cloud that hums on the long-range band', color: '#b678f2', r: 22 },
-  { name: 'Derelict Ark', kind: 'anomaly', desc: 'a silent generation ship, dark for three centuries', color: '#d8c98a', r: 20 },
-  { name: 'Aether Rift', kind: 'anomaly', desc: 'a tear in space, leaking raw Aether light', color: '#4de8d2', r: 24 },
+  { name: 'The Whisper Nebula', kind: 'anomaly', desc: 'a violet cloud that hums on the long-range band', color: '#b678f2', r: 22, temp: 'signal 1420 MHz', grav: '—', atmo: 'ionised gas', yield: 'star-map fragment' },
+  { name: 'Derelict Ark', kind: 'anomaly', desc: 'a silent generation ship, dark for three centuries', color: '#d8c98a', r: 20, temp: 'hull −12°C', grav: '0.0g', atmo: 'sealed decks', yield: 'salvage: hull +25' },
+  { name: 'Aether Rift', kind: 'anomaly', desc: 'a tear in space, leaking raw Aether light', color: '#4de8d2', r: 24, temp: 'radiant', grav: 'tidal shear', atmo: 'raw Aether', yield: 'Aether surge +3 ◆' },
 ];
 
-const CRYSTAL_COUNT = 22;
+/** Side contracts: each pays out once and nudges the next route decision. */
+const CONTRACT_DEFS = [
+  { id: 'giant', text: 'Chart the gas giant Pyralis', reward: '+150 pts · +16 fuel' },
+  { id: 'aether5', text: 'Collect 5 Aether crystals', reward: '+120 pts' },
+  { id: 'anomalies', text: 'Chart all 3 anomalies', reward: '+200 pts · hull +25' },
+];
+
+const CRYSTAL_COUNT = 15;
 const CANISTER_COUNT = 4;
 const STAR_COUNT = 210;
 const NEBULA_COUNT = 5;
@@ -59,7 +66,15 @@ export function createWorld(seed) {
     canisters: [],
     stars: [],
     nebulas: [],
+    asteroids: [],
+    particles: [],
+    contracts: [],
     fuel: FUEL_START,
+    oxygen: OXYGEN_START,
+    hull: HULL_START,
+    upgrades: [],
+    lastScan: null,
+    hazard: '',
     crystalsCollected: 0,
     score: 0,
     charted: 0,
@@ -68,6 +83,8 @@ export function createWorld(seed) {
     scanCooldown: 0,
     scanFlash: 0,
     scanTarget: null,
+    scanning: null,
+    scanProgress: 0,
     lowFuelWarned: false,
     log: [],
     navTarget: null,
@@ -110,9 +127,11 @@ export function createWorld(seed) {
       state.stars.push({
         x: random() * FIELD.width,
         y: random() * FIELD.height,
-        r: 0.5 + random() * 1.4,
+        r: 0.5 + random() * 1.7,
         tw: random() * Math.PI * 2,
         bright: 0.35 + random() * 0.65,
+        layer: i % 3,
+        tint: ['#ffffff', '#cfe4ff', '#ffe9c4'][i % 3],
       });
     }
     const nebColors = ['#3a2a6e', '#123a4e', '#4e1a3a', '#1a3a2a', '#2a1a5e'];
@@ -130,6 +149,8 @@ export function createWorld(seed) {
         kind: 'planet', name: def.name, type: def.kind, base: def.base, light: def.light,
         dark: def.dark, ring: def.ring, radius: def.r, x: pos.x, y: pos.y,
         charted: false, band: random() * Math.PI * 2, bandSeed: random(),
+        temp: def.temp, grav: def.grav, atmo: def.atmo, yield: def.yield, moon: def.moon,
+        moonPhase: 0,
       });
     }
     for (const def of ANOMALY_DEFS) {
@@ -137,6 +158,7 @@ export function createWorld(seed) {
       state.bodies.push({
         kind: 'anomaly', name: def.name, type: def.kind, desc: def.desc, color: def.color,
         radius: def.r, x: pos.x, y: pos.y, charted: false, phase: random() * Math.PI * 2,
+        temp: def.temp, grav: def.grav, atmo: def.atmo, yield: def.yield,
       });
     }
     for (let i = 0; i < CRYSTAL_COUNT; i += 1) {
@@ -167,6 +189,17 @@ export function createWorld(seed) {
       }
       state.canisters.push({ x, y, active: true, phase: random() * Math.PI * 2 });
     }
+    // Asteroid belt last, so its dice never move the planets. It bites the hull.
+    state.asteroids = [];
+    for (let i = 0; i < 17; i += 1) {
+      const a = random() * Math.PI * 2;
+      const rr = 300 + random() * 90;
+      state.asteroids.push({
+        x: SUN.x + Math.cos(a) * rr, y: SUN.y + Math.sin(a) * rr * 0.72,
+        r: 3.5 + random() * 6.5, rot: random() * Math.PI * 2, spin: (random() - 0.5) * 0.8,
+        seed: random(),
+      });
+    }
   }
 
   function reset() {
@@ -178,6 +211,13 @@ export function createWorld(seed) {
     state.ship.angle = -0.5;
     state.ship.thrusting = false;
     state.fuel = FUEL_START;
+    state.oxygen = OXYGEN_START;
+    state.hull = HULL_START;
+    state.upgrades = [];
+    state.lastScan = null;
+    state.hazard = '';
+    state.particles = [];
+    state.contracts = CONTRACT_DEFS.map((c) => ({ ...c, done: false }));
     state.crystalsCollected = 0;
     state.score = 0;
     state.charted = 0;
@@ -185,13 +225,52 @@ export function createWorld(seed) {
     state.scanCooldown = 0;
     state.scanFlash = 0;
     state.scanTarget = null;
+    state.scanning = null;
+    state.scanProgress = 0;
     state.lowFuelWarned = false;
     state.log = [];
     state.navTarget = null;
     state.message = '';
     state.messageTimer = 0;
     log('Survey launched. Sector Aether-7: 6 planets, 3 anomalies.', 'info');
-    log('Scan every body before the fuel runs out.', 'info');
+    log('Contracts posted. Watch fuel, O₂ and hull.', 'contract');
+  }
+
+  /** Current scanner reach; the long-range upgrade stretches it. */
+  function scanRange() {
+    return state.upgrades.includes('scanner') ? SCAN_RANGE_UPGRADED : SCAN_RANGE;
+  }
+
+  function burst(x, y, color, count, speed) {
+    for (let i = 0; i < count; i += 1) {
+      const a = (i / count) * Math.PI * 2 + state.elapsed;
+      state.particles.push({
+        x, y, vx: Math.cos(a) * speed * (0.4 + (i % 5) / 6), vy: Math.sin(a) * speed * (0.4 + (i % 5) / 6),
+        life: 0.9, maxLife: 0.9, color, r: 2.2,
+      });
+    }
+    if (state.particles.length > 260) state.particles.splice(0, state.particles.length - 260);
+  }
+
+  function completeContract(id) {
+    const c = state.contracts.find((k) => k.id === id);
+    if (!c || c.done) return;
+    c.done = true;
+    if (id === 'giant') { state.score += 150; state.fuel = Math.min(FUEL_START, state.fuel + 16); }
+    if (id === 'aether5') state.score += 120;
+    if (id === 'anomalies') { state.score += 200; state.hull = Math.min(HULL_START, state.hull + 25); }
+    log(`Contract complete: ${c.text} (${c.reward})`, 'contract');
+  }
+
+  function checkUpgrades() {
+    if (state.charted >= UPGRADE_AT[0] && !state.upgrades.includes('scanner')) {
+      state.upgrades.push('scanner');
+      log('Upgrade fitted: Long-range scanner (range 128).', 'win');
+    }
+    if (state.charted >= UPGRADE_AT[1] && !state.upgrades.includes('ion')) {
+      state.upgrades.push('ion');
+      log('Upgrade fitted: Ion drive (thrust −35% fuel).', 'win');
+    }
   }
 
   function nearestScannable() {
@@ -205,15 +284,21 @@ export function createWorld(seed) {
     return best === null ? null : { body: best, edge: bestD };
   }
 
+  /** Pressing scan starts a channel: stay in range for SHIP.scanSeconds to chart. */
   function tryScan() {
-    if (state.scanCooldown > 0 || state.fuel <= 0) return 0;
+    if (state.scanCooldown > 0 || state.fuel <= 0 || state.scanning) return 0;
     const found = nearestScannable();
-    if (found === null || found.edge > SCAN_RANGE) {
+    if (found === null || found.edge > scanRange()) {
       state.message = 'Nothing in scan range — fly closer to a planet or anomaly.';
       state.messageTimer = 2;
       return 0;
     }
-    const body = found.body;
+    state.scanning = found.body;
+    state.scanProgress = 0;
+    return 0;
+  }
+
+  function completeScan(body) {
     body.charted = true;
     state.charted += 1;
     state.fuel = Math.max(0, state.fuel - SHIP.scanFuel);
@@ -221,14 +306,24 @@ export function createWorld(seed) {
     state.scanFlash = 0.9;
     state.scanTarget = body;
     let gained = 0;
+    state.lastScan = body;
+    burst(body.x, body.y, body.kind === 'planet' ? '#f2c94c' : body.color, 26, 90);
     if (body.kind === 'planet') {
       gained = PLANET_SCORE;
-      log(`Charted ${body.name} — ${body.type}. +${gained} pts`, 'planet');
+      log(`Charted ${body.name} — ${body.type}, ${body.temp}, ${body.grav}. ${body.yield}. +${gained} pts`, 'planet');
     } else {
       gained = ANOMALY_SCORE;
-      log(`Charted ${body.name} — ${body.desc}. +${gained} pts`, 'anomaly');
+      log(`Charted ${body.name} — ${body.desc}. ${body.yield}. +${gained} pts`, 'anomaly');
     }
     state.score += gained;
+    // Discoveries change the next move: air, fuel, hull and Aether come from the chart.
+    if (body.name === 'Talmar' || body.name === 'Nerev') state.oxygen = Math.min(OXYGEN_START, state.oxygen + 20);
+    if (body.name === 'Kessho') state.oxygen = Math.min(OXYGEN_START, state.oxygen + 14);
+    if (body.name === 'Derelict Ark') state.hull = Math.min(HULL_START, state.hull + 25);
+    if (body.name === 'Aether Rift') { state.crystalsCollected += 3; state.score += 75; }
+    if (body.name === 'Pyralis') completeContract('giant');
+    if (state.bodies.filter((b) => b.kind === 'anomaly' && b.charted).length === 3) completeContract('anomalies');
+    checkUpgrades();
     if (state.charted === state.totalBodies) {
       state.score += Math.round(state.fuel) * FUEL_BONUS_PER_UNIT;
       log(`Survey complete! Fuel bonus +${Math.round(state.fuel) * FUEL_BONUS_PER_UNIT} pts`, 'win');
@@ -260,10 +355,18 @@ export function createWorld(seed) {
       const want = Math.atan2(dy, dx);
       const diff = angleDiff(want, ship.angle);
       turn = Math.abs(diff) > 0.08 ? Math.sign(diff) : 0;
-      thrust = Math.abs(diff) < 0.7 && d > 42;
+      // Efficient autopilot: burn only until the closing speed suits the distance,
+      // then coast (drift is free) and brake gently on final approach.
+      const closing = (ship.vx * dx + ship.vy * dy) / Math.max(1, d);
+      const desired = Math.min(SHIP.maxSpeed, 26 + d * 0.55);
+      thrust = Math.abs(diff) < 0.55 && d > 46 && closing < desired;
+      if (d < 120 && closing > desired + 26) {
+        ship.vx *= Math.max(0, 1 - 1.7 * dt);
+        ship.vy *= Math.max(0, 1 - 1.7 * dt);
+      }
       if (d <= 42) state.navTarget = null;
       const near = nearestScannable();
-      if (near && near.edge <= SCAN_RANGE) events |= tryScan();
+      if (near && near.edge <= scanRange()) events |= tryScan();
     }
 
     ship.angle += turn * SHIP.turnSpeed * dt;
@@ -275,11 +378,57 @@ export function createWorld(seed) {
     if (thrust && state.fuel > 0 && !harmless) {
       ship.vx += Math.cos(ship.angle) * SHIP.accel * dt;
       ship.vy += Math.sin(ship.angle) * SHIP.accel * dt;
-      state.fuel = Math.max(0, state.fuel - SHIP.fuelPerSecond * dt);
+      const burn = SHIP.fuelPerSecond * (state.upgrades.includes('ion') ? 0.65 : 1);
+      state.fuel = Math.max(0, state.fuel - burn * dt);
       ship.thrusting = true;
+      // Exhaust trail: two sparks a step behind the nozzle.
+      state.particles.push({
+        x: ship.x - Math.cos(ship.angle) * 16, y: ship.y - Math.sin(ship.angle) * 16,
+        vx: -Math.cos(ship.angle) * 60 + ship.vx * 0.3, vy: -Math.sin(ship.angle) * 60 + ship.vy * 0.3,
+        life: 0.55, maxLife: 0.55, color: '#ffb347', r: 2.6,
+      });
+      if (state.particles.length > 260) state.particles.splice(0, state.particles.length - 260);
       if (state.fuel <= 0) events |= EVENT_OVER;
     }
+    // Oxygen always ticks; the sun's corona and the asteroid belt wear the hull.
+    if (!harmless) {
+      state.oxygen = Math.max(0, state.oxygen - OXYGEN_PER_SECOND * dt);
+      if (state.oxygen <= 0) events |= EVENT_OVER;
+      state.hazard = '';
+      if (dist(ship.x, ship.y, SUN.x, SUN.y) < SUN.radius + 64) {
+        state.hull = Math.max(0, state.hull - 3.2 * dt);
+        state.hazard = '⚠ SOLAR CORONA — hull heating';
+      }
+      for (const a of state.asteroids) {
+        a.rot += a.spin * dt;
+        if (dist(ship.x, ship.y, a.x, a.y) < a.r + SHIP.radius) {
+          state.hull = Math.max(0, state.hull - 5 * dt);
+          state.hazard = '⚠ ASTEROID BELT — hull scraping';
+        }
+      }
+      if (state.hull <= 0) events |= EVENT_OVER;
+    }
+    for (const p of state.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+    state.particles = state.particles.filter((p) => p.life > 0);
     if (ctl.scan && !harmless) events |= tryScan();
+    // Scan channel: progress only while the target stays inside scanner range.
+    if (state.scanning && !harmless) {
+      const b = state.scanning;
+      const edge = dist(ship.x, ship.y, b.x, b.y) - b.radius;
+      if (edge <= scanRange() + 18) {
+        state.scanProgress += dt / SHIP.scanSeconds;
+        if (state.scanProgress >= 1) {
+          state.scanning = null;
+          state.scanProgress = 0;
+          events |= completeScan(b);
+        }
+      } else {
+        state.scanning = null;
+        state.scanProgress = 0;
+        state.message = 'Scan lost — target left scanner range.';
+        state.messageTimer = 2;
+      }
+    }
 
     // Gentle drag and a speed cap.
     ship.vx *= Math.max(0, 1 - SHIP.drag * dt);
@@ -319,7 +468,9 @@ export function createWorld(seed) {
           c.active = false;
           state.crystalsCollected += 1;
           state.score += CRYSTAL_VALUE;
+          burst(c.x, c.y, '#4de8d2', 10, 55);
           log(`Aether crystal secured (+${CRYSTAL_VALUE} pts, ${state.crystalsCollected} total)`, 'crystal');
+          if (state.crystalsCollected >= 5) completeContract('aether5');
           events |= EVENT_CRYSTAL;
         }
       }
@@ -330,7 +481,8 @@ export function createWorld(seed) {
         if (dist(ship.x, ship.y, c.x, c.y) < 46) {
           c.active = false;
           state.fuel = Math.min(FUEL_START, state.fuel + 25);
-          log('Fuel canister recovered (+25 fuel)', 'info');
+          state.oxygen = Math.min(OXYGEN_START, state.oxygen + 15);
+          log('Supply canister recovered (+25 fuel, +15 O₂)', 'info');
           events |= EVENT_CANISTER;
         }
       }
@@ -344,5 +496,5 @@ export function createWorld(seed) {
   }
 
   reset();
-  return { state, reset, step, tryScan, nearestScannable, SUN, log };
+  return { state, reset, step, tryScan, nearestScannable, scanRange, SUN, log };
 }
