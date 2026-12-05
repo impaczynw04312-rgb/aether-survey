@@ -4,14 +4,14 @@
 //
 // ?seed=N fixes the sector. ?shot=start|play|scan|win|end (with &seed=N) stages that scene
 // instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, DEFAULT_SEED, SCAN_RANGE, STEP } from './config.js';
+import { BEST_KEY, DEFAULT_SEED, STEP } from './config.js';
 import { createRandom } from './random.js';
 import {
   createWorld, EVENT_CANISTER, EVENT_CRYSTAL, EVENT_LOW_FUEL, EVENT_OVER, EVENT_SCAN, EVENT_WIN,
 } from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_SCAN, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_MAP, ACTION_MUTE, ACTION_PAUSE, ACTION_SCAN, createInput } from './input.js';
 import { createAudio } from './audio.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
+import { createRenderer, SCREEN_MAP, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 import { stageShot } from './shots.js';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
@@ -97,7 +97,7 @@ function runGame() {
     const near = world.nearestScannable();
     return (
       near !== null &&
-      near.edge <= SCAN_RANGE &&
+      near.edge <= world.scanRange() &&
       world.state.scanCooldown === 0 &&
       world.state.fuel > 0
     );
@@ -110,6 +110,14 @@ function runGame() {
     if (screen === SCREEN_TITLE || screen === SCREEN_OVER || screen === SCREEN_WIN) {
       audio.click();
       startGame();
+      return;
+    }
+    if (screen === SCREEN_MAP) {
+      if (click.x < 968 && click.y > 64) {
+        world.state.navTarget = { x: click.x, y: click.y };
+        screen = SCREEN_PLAY;
+        audio.click();
+      }
       return;
     }
     if (screen !== SCREEN_PLAY) return;
@@ -139,6 +147,10 @@ function runGame() {
       else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
     }
     if (actions & ACTION_SCAN && screen === SCREEN_PLAY) pendingScan = true;
+    if (actions & ACTION_MAP) {
+      if (screen === SCREEN_PLAY) { screen = SCREEN_MAP; announce('Star chart. Press Tab to return.'); }
+      else if (screen === SCREEN_MAP) { screen = SCREEN_PLAY; announce('Playing.'); }
+    }
     if (actions & ACTION_PAUSE) {
       if (screen === SCREEN_PLAY) {
         screen = SCREEN_PAUSED;
