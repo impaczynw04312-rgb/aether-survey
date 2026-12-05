@@ -6,6 +6,7 @@ export const ACTION_CONFIRM = 1;
 export const ACTION_PAUSE = 2;
 export const ACTION_SCAN = 4;
 export const ACTION_MUTE = 8;
+export const ACTION_MAP = 16;
 
 const LEFT = new Set(['ArrowLeft', 'KeyA']);
 const RIGHT = new Set(['ArrowRight', 'KeyD']);
@@ -15,6 +16,7 @@ const CONFIRM = new Set(['Space', 'Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
 const SCAN = new Set(['KeyE']);
 const MUTE = new Set(['KeyM']);
+const MAP = new Set(['Tab', 'KeyC']);
 
 export function createInput(canvas, toField) {
   let left = false;
@@ -37,6 +39,8 @@ export function createInput(canvas, toField) {
       if (!event.repeat) actions |= ACTION_SCAN;
     } else if (MUTE.has(event.code)) {
       if (!event.repeat) actions |= ACTION_MUTE;
+    } else if (MAP.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_MAP;
     } else return;
     event.preventDefault();
   });
