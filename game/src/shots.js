@@ -1,18 +1,16 @@
-// The screenshot scenes behind ?shot=start|play|win|end. Each one plays the real rules
-// forward from a fresh sector for a fixed number of steps, steered by an autopilot that
-// picks the nearest uncharted body, flies to it and scans it, so the frame is what a real
-// game looks like and the same seed always gives the same frame. The play scene aims for a
-// ringed planet first, so the cover shows the ship mid-flight beside rings.
+// The screenshot scenes behind ?shot=start|play|map|scan|win|end. Each one plays the
+// real rules forward from a fresh sector, steered by an autopilot that picks the nearest
+// uncharted body, flies to it and scans it, so every frame is a real moment of play and
+// the same seed always gives the same frame. The cover stops mid-route with the drive
+// lit; the map scene opens the star chart; the scan scene catches a channel mid-fill.
 import { STEP } from './config.js';
 import { EVENT_OVER, EVENT_SCAN, EVENT_WIN } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
+import { SCREEN_MAP, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 
 const START_SECONDS = 5;
-const PLAY_SECONDS = 12;
-const SCAN_MIN_SECONDS = 8;
-const SCAN_LIMIT_SECONDS = 150;
+const SCAN_LIMIT_SECONDS = 300;
 const WIN_LIMIT_SECONDS = 900;
-const END_LIMIT_SECONDS = 180;
+const END_LIMIT_SECONDS = 300;
 
 /** The nearest uncharted body, preferring a ringed planet when `preferRinged` is set. */
 function pickTarget(state, preferRinged) {
@@ -56,9 +54,18 @@ function pilotStep(world, preferRinged) {
  * and return the screen to draw over it, the best score to show, and whether the scan
  * button should look armed.
  */
+/** Survey until `count` bodies are charted (or the run ends). */
+function surveyUntil(world, count) {
+  for (let index = 0; index < WIN_LIMIT_SECONDS / STEP; index += 1) {
+    if (world.state.charted >= count) return;
+    const events = pilotStep(world, false);
+    if (events & (EVENT_WIN | EVENT_OVER)) return;
+  }
+}
+
 export function stageShot(name, world) {
   world.reset();
-  if (name !== 'play' && name !== 'scan' && name !== 'win' && name !== 'end') {
+  if (name !== 'play' && name !== 'map' && name !== 'scan' && name !== 'win' && name !== 'end') {
     // Title backdrop: the ship drifts slowly across the sector while the panel sits over it.
     world.state.ship.vx = 26;
     world.state.ship.vy = 10;
@@ -76,6 +83,13 @@ export function stageShot(name, world) {
     return { screen: world.state.fuel <= 0 ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score, scanReady: false };
   }
   if (name === 'scan') return stageScanShot(world);
+  if (name === 'map') {
+    // Star chart mid-survey: five bodies charted, route plotted to the next target.
+    surveyUntil(world, 5);
+    const target = pickTarget(world.state, false);
+    world.state.navTarget = target === null ? null : { x: target.x, y: target.y };
+    return { screen: SCREEN_MAP, best: world.state.score, scanReady: false };
+  }
   if (name === 'win') {
     for (let index = 0; index < WIN_LIMIT_SECONDS / STEP; index += 1) {
       const events = pilotStep(world, false);
@@ -85,30 +99,36 @@ export function stageShot(name, world) {
     const won = world.state.charted === world.state.totalBodies;
     return { screen: won ? SCREEN_WIN : SCREEN_PLAY, best: world.state.score, scanReady: false };
   }
-  // Play: 34 seconds of real surveying, ringed planet first.
-  for (let index = 0; index < PLAY_SECONDS / STEP; index += 1) {
-    pilotStep(world, true);
+  // Cover: four bodies charted, then keep flying until the drive is lit mid-route,
+  // so the frame shows thrust, trail, route line and a rich log all at once.
+  surveyUntil(world, 4);
+  for (let index = 0; index < 20 / STEP; index += 1) {
+    pilotStep(world, false);
+    const s = world.state;
+    const clear = s.bodies.every((b) => Math.hypot(b.x - s.ship.x, b.y - s.ship.y) > b.radius + 95);
+    const inFrame = s.ship.x > 190 && s.ship.x < 820 && s.ship.y > 150 && s.ship.y < 540;
+    if (index > 0.8 / STEP && s.ship.thrusting && s.navTarget && clear && inFrame && !s.scanning) break;
   }
   const near = world.nearestScannable();
   return {
     screen: SCREEN_PLAY,
     best: world.state.score,
-    scanReady: near !== null && near.edge <= 78,
+    scanReady: near !== null && near.edge <= world.scanRange(),
   };
 }
 
-/** The scan scene: survey for at least 8 seconds, then stop on the very next scan, so the
- * frame catches the scan flash ring around the body with a growing discovery log. */
+/** The scan scene: chart three bodies, then stop mid-channel on the next scan, so the
+ * frame catches the progress arc, the beam and the last readout card together. */
 export function stageScanShot(world) {
   world.reset();
+  surveyUntil(world, 3);
   for (let index = 0; index < SCAN_LIMIT_SECONDS / STEP; index += 1) {
-    const events = pilotStep(world, false);
-    if (index > SCAN_MIN_SECONDS / STEP && (events & EVENT_SCAN)) break;
+    pilotStep(world, false);
+    if (world.state.scanning && world.state.scanProgress > 0.55) break;
   }
-  const near = world.nearestScannable();
   return {
     screen: SCREEN_PLAY,
     best: world.state.score,
-    scanReady: near !== null && near.edge <= 78,
+    scanReady: true,
   };
 }
