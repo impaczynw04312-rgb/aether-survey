@@ -71,5 +71,11 @@ export function createAudio() {
     click() {
       tone(700, 0.06, 'sine', 0.05);
     },
+    contract() {
+      [880, 1175].forEach((f, i) => setTimeout(() => tone(f, 0.2, 'triangle', 0.07), i * 110));
+    },
+    upgrade() {
+      [660, 880, 1320].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'sine', 0.07), i * 100));
+    },
   };
 }
