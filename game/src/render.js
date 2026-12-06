@@ -6,7 +6,7 @@
 // anomalies and hud.js paints the gauges, scan readout and discovery log.
 import { FIELD, FONT, LOG_PANEL, PALETTE } from './config.js';
 import { createRandom } from './random.js';
-import { drawAnomaly, drawAsteroids, drawCanister, drawCrystal, drawPlanet, drawSun } from './bodies.js';
+import { drawAnomaly, drawAsteroids, drawCanister, drawComet, drawCrystal, drawGate, drawPlanet, drawSun } from './bodies.js';
 import { drawHud, drawLog, drawMessage, drawScanCard, HUD_H, SCAN_BUTTON } from './hud.js';
 import { surveyorGrade } from './events.js';
 
@@ -67,12 +67,15 @@ export function createRenderer(canvas) {
     context.fillStyle = g;
     context.fillRect(0, 0, FIELD.width, FIELD.height);
     for (const neb of state.nebulas) {
-      const ng = context.createRadialGradient(neb.x, neb.y, 0, neb.x, neb.y, neb.r);
-      ng.addColorStop(0, neb.color);
-      ng.addColorStop(1, 'rgba(0,0,0,0)');
-      context.globalAlpha = 0.35;
-      context.fillStyle = ng;
-      context.fillRect(neb.x - neb.r, neb.y - neb.r, neb.r * 2, neb.r * 2);
+      // Two overlapping lobes per nebula, so the clouds have structure, not discs.
+      for (const [ox, oy, scale, alpha] of [[0, 0, 1, 0.42], [neb.r * 0.38, -neb.r * 0.22, 0.62, 0.3]]) {
+        const ng = context.createRadialGradient(neb.x + ox, neb.y + oy, 0, neb.x + ox, neb.y + oy, neb.r * scale);
+        ng.addColorStop(0, neb.color);
+        ng.addColorStop(1, 'rgba(0,0,0,0)');
+        context.globalAlpha = alpha;
+        context.fillStyle = ng;
+        context.fillRect(neb.x + ox - neb.r * scale, neb.y + oy - neb.r * scale, neb.r * scale * 2, neb.r * scale * 2);
+      }
     }
     context.globalAlpha = 1;
     // Three parallax star layers drift against the ship, so thrust reads as motion.
@@ -120,7 +123,7 @@ export function createRenderer(canvas) {
 
   /** The survey ship: a banking dart with swept wings, nav lights and an engine flame
    *  that stretches white-hot under boost. */
-  function drawShip(ship, elapsed) {
+  function drawShip(ship, elapsed, shielded) {
     const { x, y, angle } = ship;
     // Soft glow so the ship reads at a glance, even shrunk on a contact sheet.
     const glow = context.createRadialGradient(x, y, 0, x, y, 44);
@@ -128,11 +131,21 @@ export function createRenderer(canvas) {
     glow.addColorStop(1, 'rgba(127, 220, 255, 0)');
     context.fillStyle = glow;
     context.beginPath(); context.arc(x, y, 44, 0, Math.PI * 2); context.fill();
+    // Shield bubble while the corona or the belt is chewing the hull.
+    if (shielded) {
+      context.strokeStyle = `rgba(127, 220, 255, ${0.45 + 0.25 * Math.sin(elapsed * 9)})`;
+      context.lineWidth = 2;
+      context.setLineDash([10, 7]);
+      context.beginPath();
+      context.arc(x, y, 30, elapsed * 1.4, elapsed * 1.4 + Math.PI * 2);
+      context.stroke();
+      context.setLineDash([]);
+    }
     context.save();
     context.translate(x, y);
     // Banking into the turn: the hull rolls, foreshortening the far wing.
     context.rotate(angle + (ship.bank || 0) * 0.14);
-    context.scale(1.5, 1.5 * (1 - Math.abs(ship.bank || 0) * 0.36));
+    context.scale(1.68, 1.68 * (1 - Math.abs(ship.bank || 0) * 0.36));
     if (ship.thrusting) {
       const flame = (ship.boosting ? 40 : 22) + 9 * Math.sin(elapsed * 40);
       const fg = context.createLinearGradient(-12, 0, -12 - flame, 0);
@@ -163,6 +176,9 @@ export function createRenderer(canvas) {
     context.lineTo(-10, 11);
     context.closePath();
     context.fill();
+    context.strokeStyle = 'rgba(10, 20, 44, 0.85)';
+    context.lineWidth = 1.1;
+    context.stroke();
     // Wing stripes + tail fin in survey teal and gold.
     context.fillStyle = '#1d7a8c';
     context.beginPath();
@@ -211,6 +227,30 @@ export function createRenderer(canvas) {
     context.lineTo(tx - Math.cos(a - 0.45) * 11, ty - Math.sin(a - 0.45) * 11);
     context.moveTo(tx, ty);
     context.lineTo(tx - Math.cos(a + 0.45) * 11, ty - Math.sin(a + 0.45) * 11);
+    context.stroke();
+  }
+
+  /** Predicted trajectory: where inertia + gravity take the ship over the next
+   *  ~2.2 s, dotted cyan with an end ring — a slingshot around the sun or the
+   *  gas giant can be aimed before a drop of fuel is spent. */
+  function drawTrajectory(state, predicted) {
+    const ship = state.ship;
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (speed < 22 || !predicted || predicted.length === 0) return;
+    predicted.forEach((p, i) => {
+      const t = i / predicted.length;
+      context.globalAlpha = 0.95 * (1 - t * 0.7);
+      context.fillStyle = '#7fe8ff';
+      context.beginPath();
+      context.arc(p.x, p.y, 3.4 - t * 1.6, 0, Math.PI * 2);
+      context.fill();
+    });
+    context.globalAlpha = 1;
+    const end = predicted[predicted.length - 1];
+    context.strokeStyle = 'rgba(127, 232, 255, 0.65)';
+    context.lineWidth = 1.8;
+    context.beginPath();
+    context.arc(end.x, end.y, 7, 0, Math.PI * 2);
     context.stroke();
   }
 
@@ -305,7 +345,7 @@ export function createRenderer(canvas) {
     context.fillStyle = 'rgba(4, 6, 16, 0.72)';
     context.fillRect(0, 0, LOG_PANEL.x, FIELD.height);
     text('STAR CHART — SECTOR AETHER-7', 36, 48, 26, PALETTE.text, 'left', 'bold');
-    text('Gold = charted · ◆ Aether · ⛽ canister · red ring = corona scoop zone · dashed gold = your route', 36, 74, 14, PALETTE.muted, 'left');
+    text('Gold = charted · ◆ Aether · ⛽ canister · ◎ Aether Gates · ☄ comet · red ring = corona scoop · dashed gold = route', 36, 74, 14, PALETTE.muted, 'left');
     drawOrbits(sun);
     // Corona scoop zone: the red ring a dry ship can skim for fuel, at hull cost.
     context.strokeStyle = 'rgba(255, 90, 78, 0.65)';
@@ -316,6 +356,58 @@ export function createRenderer(canvas) {
     context.stroke();
     context.setLineDash([]);
     text('corona — scoops fuel, burns hull', sun.x, sun.y - sun.radius - 74, 12, '#ff8a7e', 'center', 'bold');
+    // Gravity wells: the sun and Pyralis bend a drift — slingshot country.
+    context.strokeStyle = 'rgba(127, 232, 255, 0.28)';
+    context.lineWidth = 1.4;
+    context.setLineDash([3, 8]);
+    context.beginPath();
+    context.arc(sun.x, sun.y, 300, 0, Math.PI * 2);
+    context.stroke();
+    const giant = state.bodies.find((b) => b.name === 'Pyralis');
+    if (giant) {
+      context.beginPath();
+      context.arc(giant.x, giant.y, 200, 0, Math.PI * 2);
+      context.stroke();
+    }
+    context.setLineDash([]);
+    text('gravity well — drift bends here', sun.x, sun.y + 316, 12, 'rgba(127, 232, 255, 0.8)', 'center', 'bold');
+    // Aether Gates + their tether, and Comet Vesper's orbit.
+    if (state.gates && state.gates.length === 2) {
+      context.strokeStyle = 'rgba(182, 120, 242, 0.45)';
+      context.lineWidth = 1.8;
+      context.setLineDash([4, 9]);
+      context.beginPath();
+      context.moveTo(state.gates[0].x, state.gates[0].y);
+      context.lineTo(state.gates[1].x, state.gates[1].y);
+      context.stroke();
+      context.setLineDash([]);
+      for (const gate of state.gates) {
+        context.strokeStyle = gate.color;
+        context.lineWidth = 2.6;
+        context.beginPath();
+        context.arc(gate.x, gate.y, 15, 0, Math.PI * 2);
+        context.stroke();
+        context.fillStyle = '#ffffff';
+        context.beginPath();
+        context.arc(gate.x, gate.y, 4, 0, Math.PI * 2);
+        context.fill();
+        text(`◎ ${gate.name}`, gate.x, gate.y - 24, 13, gate.color, 'center', 'bold');
+      }
+    }
+    if (state.comet) {
+      context.strokeStyle = 'rgba(174, 230, 255, 0.3)';
+      context.lineWidth = 1.4;
+      context.setLineDash([2, 7]);
+      context.beginPath();
+      context.ellipse(sun.x, sun.y, 335, 238, 0, 0, Math.PI * 2);
+      context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = '#cfeeff';
+      context.beginPath();
+      context.arc(state.comet.x, state.comet.y, 6, 0, Math.PI * 2);
+      context.fill();
+      text('☄ Comet Vesper — skim for O₂', state.comet.x, state.comet.y - 14, 12.5, '#aee6ff', 'center', 'bold');
+    }
     // Asteroid belt and pickups, so the chart prices every detour.
     for (const a of state.asteroids || []) {
       context.fillStyle = 'rgba(200, 180, 150, 0.8)';
@@ -437,9 +529,10 @@ export function createRenderer(canvas) {
     text(grade.letter, gx, gy + 13, 36, PALETTE.gold, 'center', 'bold');
     text(grade.title, gx, gy + 52, 11, PALETTE.gold, 'center', 'bold');
     const done = (state.contracts || []).filter((c) => c.done).length;
-    const parts = state.scoreParts || { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 };
-    text(`Score: bodies ${parts.bodies} · ◆ ${parts.crystals} · contracts ${parts.contracts} · streaks ${parts.streak} · signals ${parts.events} · fuel bonus ${parts.fuelBonus}`, LOG_PANEL.x / 2, y + h - 78, 13.5, PALETTE.muted, 'center');
-    text(`Contracts ${done}/3 · upgrades: ${state.upgrades.join(', ') || 'none'} · time ${Math.floor(state.elapsed / 60)}:${String(Math.floor(state.elapsed % 60)).padStart(2, '0')}`, LOG_PANEL.x / 2, y + h - 52, 14.5, PALETTE.contract, 'center');
+    const parts = state.scoreParts || { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, gates: 0, resonance: 0, comet: 0, fuelBonus: 0 };
+    text(`Score: bodies ${parts.bodies} · ◆ ${parts.crystals} · contracts ${parts.contracts} · streaks ${parts.streak} · signals ${parts.events}`, LOG_PANEL.x / 2, y + h - 92, 13.5, PALETTE.muted, 'center');
+    text(`gates ${parts.gates || 0} · resonance ${parts.resonance || 0} · comet ${parts.comet || 0} · fuel bonus ${parts.fuelBonus}`, LOG_PANEL.x / 2, y + h - 70, 13.5, PALETTE.muted, 'center');
+    text(`Contracts ${done}/${(state.contracts || []).length} · gate transits ${state.gateTransits || 0} · upgrades: ${state.upgrades.join(', ') || 'none'} · time ${Math.floor(state.elapsed / 60)}:${String(Math.floor(state.elapsed % 60)).padStart(2, '0')}`, LOG_PANEL.x / 2, y + h - 44, 14.5, PALETTE.contract, 'center');
     text('Press Space or click to survey again', LOG_PANEL.x / 2, y + h - 24, 17, PALETTE.gold, 'center', 'bold');
   }
 
@@ -460,15 +553,34 @@ export function createRenderer(canvas) {
       context.fillRect(s.x * canvas.width, s.y * canvas.height, s.r, s.r);
     }
     context.globalAlpha = 1;
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    // Screen shake (gate transits, resonance strikes): a decaying deterministic
+    // offset, so a staged frame is still the same frame every run.
+    const shakeAmp = (state.shake || 0) * 14;
+    const shakeX = shakeAmp * Math.sin(state.elapsed * 71);
+    const shakeY = shakeAmp * Math.cos(state.elapsed * 83);
+    context.setTransform(view.scale, 0, 0, view.scale, view.x + shakeX * view.scale, view.y + shakeY * view.scale);
     drawBackground(state);
     drawOrbits(sun);
+    // Gate tether: the wormhole pair reads as one system across the sector.
+    if (state.gates && state.gates.length === 2) {
+      context.strokeStyle = 'rgba(182, 120, 242, 0.22)';
+      context.lineWidth = 1.6;
+      context.setLineDash([3, 10]);
+      context.beginPath();
+      context.moveTo(state.gates[0].x, state.gates[0].y);
+      context.lineTo(state.gates[1].x, state.gates[1].y);
+      context.stroke();
+      context.setLineDash([]);
+    }
     drawAsteroids(gfx, state);
     drawSun(gfx, sun, state.elapsed);
     for (const body of state.bodies) {
       if (body.kind === 'planet') drawPlanet(gfx, body, sun, state.elapsed);
       else drawAnomaly(gfx, body, state.elapsed);
     }
+    // Gates and comet over the planets: the shortcuts must never hide behind one.
+    if (state.comet) drawComet(gfx, state.comet, sun, state.elapsed);
+    for (const gate of state.gates || []) drawGate(gfx, gate, state.elapsed, state.gateCooldown || 0);
     for (const c of state.crystals) drawCrystal(gfx, c, state.elapsed);
     for (const c of state.canisters) drawCanister(gfx, c, state.elapsed);
     // Nav target marker + dashed guidance line with a live fuel estimate.
@@ -506,8 +618,11 @@ export function createRenderer(canvas) {
       context.fill();
     }
     drawParticles(state);
-    if (screen === SCREEN_PLAY) drawDriftVector(state);
-    drawShip(state.ship, state.elapsed);
+    if (screen === SCREEN_PLAY) {
+      drawTrajectory(state, extras.predicted);
+      drawDriftVector(state);
+    }
+    drawShip(state.ship, state.elapsed, !!state.hazard);
     drawPopups(state);
     // Scanner range ring around the ship when a scan is armed.
     if (scanReady && screen === SCREEN_PLAY && !state.scanning) {
@@ -538,6 +653,40 @@ export function createRenderer(canvas) {
       context.stroke();
       const labelY = t.y - t.radius - 30 < 84 ? t.y + t.radius + 62 : t.y - t.radius - 30;
       text(`SCANNING ${t.name} ${Math.round(state.scanProgress * 100)}%`, t.x, labelY, 15, PALETTE.scan, 'center', 'bold');
+      // Resonance tuner: sweep marker + green zone under the target. One press
+      // of F (or E) in the green = perfect resonance, +50 and a channel surge.
+      const res = extras.resonance;
+      if (res) {
+        const bw = 190;
+        const bx = Math.min(LOG_PANEL.x - bw - 12, Math.max(12, t.x - bw / 2));
+        const by = labelY + 12;
+        context.fillStyle = 'rgba(5, 8, 18, 0.88)';
+        roundRect(bx, by, bw, 30, 8);
+        context.fill();
+        context.strokeStyle = res.attempted ? (res.result === 'perfect' ? PALETTE.scan : PALETTE.panelBorder) : PALETTE.scan;
+        context.lineWidth = 1.4;
+        roundRect(bx, by, bw, 30, 8);
+        context.stroke();
+        const trackX = bx + 12;
+        const trackW = bw - 24;
+        context.fillStyle = '#1a2238';
+        roundRect(trackX, by + 8, trackW, 8, 4);
+        context.fill();
+        context.fillStyle = PALETTE.scan;
+        roundRect(trackX + (res.center - res.half) * trackW, by + 8, res.half * 2 * trackW, 8, 4);
+        context.fill();
+        if (!res.attempted) {
+          const mx = trackX + res.marker * trackW;
+          context.fillStyle = '#ffffff';
+          context.fillRect(mx - 1.6, by + 4, 3.2, 16);
+        }
+        text(
+          res.attempted
+            ? (res.result === 'perfect' ? 'RESONANCE ✓ PERFECT +50' : 'resonance missed — channel holds')
+            : 'RESONANCE — press F in the green!',
+          bx + bw / 2, by + 27, 11, res.attempted && res.result !== 'perfect' ? PALETTE.muted : PALETTE.scan, 'center', 'bold',
+        );
+      }
     }
     // Scan flash: an expanding ring around the scanned body.
     if (state.scanFlash > 0 && state.scanTarget) {
@@ -557,7 +706,8 @@ export function createRenderer(canvas) {
           'Scan 6 planets + 3 anomalies · gather ◆ Aether · fulfil contracts.',
           'Mind ⛽ fuel, O₂ oxygen and 🛡 hull — discoveries refill them.',
           'Answer signal events: every choice trades one gauge against another.',
-          '↑ thrust · Shift boost · ← → steer · E scan · click nav · Tab chart',
+          'Ride the ◎ Aether Gates · skim ☄ Comet Vesper · slingshot the sun.',
+          '↑ thrust · Shift boost · E scan · F resonance · click nav · Tab chart',
           best > 0 ? `Best score: ${best}` : 'Your first survey awaits, Captain.',
         ],
         'Press Space or click to launch',
@@ -591,6 +741,20 @@ export function createRenderer(canvas) {
         'Press Space or click to try again',
         PALETTE.danger,
       );
+    }
+    // Gate-transit flash, then a pulsing red vignette when any gauge runs low:
+    // danger you can feel at the edge of vision, not just read off a bar.
+    if (state.flash > 0) {
+      context.fillStyle = `rgba(190, 160, 255, ${Math.min(0.4, state.flash * 0.7)})`;
+      context.fillRect(0, 0, LOG_PANEL.x, FIELD.height);
+    }
+    if (screen === SCREEN_PLAY && Math.min(state.fuel, state.oxygen, state.hull) <= 22) {
+      const pulse = 0.16 + 0.1 * Math.sin(state.elapsed * 5);
+      const vg = context.createRadialGradient(484, 360, 300, 484, 360, 640);
+      vg.addColorStop(0, 'rgba(255, 60, 40, 0)');
+      vg.addColorStop(1, `rgba(255, 60, 40, ${pulse})`);
+      context.fillStyle = vg;
+      context.fillRect(0, 0, LOG_PANEL.x, FIELD.height);
     }
   }
 
