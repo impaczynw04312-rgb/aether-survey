@@ -1,10 +1,11 @@
-// The screenshot scenes behind ?shot=start|play|map|scan|win|end. Each one plays the
+// The screenshot scenes behind ?shot=start|play|map|event|scan|win|end. Each one plays the
 // real rules forward from a fresh sector, steered by an autopilot that picks the nearest
 // uncharted body, flies to it and scans it, so every frame is a real moment of play and
 // the same seed always gives the same frame. The cover stops mid-route with the drive
 // lit; the map scene opens the star chart; the scan scene catches a channel mid-fill.
 import { STEP } from './config.js';
 import { EVENT_OVER, EVENT_SCAN, EVENT_WIN } from './world.js';
+import { signalChoiceIsSafe } from './events.js';
 import { SCREEN_MAP, SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 
 const START_SECONDS = 5;
@@ -31,6 +32,12 @@ function pickTarget(state, preferRinged) {
  * Low on fuel, it detours to a nearby fuel canister first. */
 function pilotStep(world, preferRinged) {
   const state = world.state;
+  // The staged captain answers signal events at once, taking the first trade that
+  // leaves every gauge alive — the log then shows the choice like a real run's.
+  if (state.pendingEvent) {
+    const pick = signalChoiceIsSafe(state, state.pendingEvent, 0) ? 0 : 1;
+    world.resolveEvent(pick);
+  }
   if (state.fuel < 35) {
     let can = null;
     let canD = 520;
@@ -65,7 +72,7 @@ function surveyUntil(world, count) {
 
 export function stageShot(name, world) {
   world.reset();
-  if (name !== 'play' && name !== 'map' && name !== 'scan' && name !== 'win' && name !== 'end') {
+  if (name !== 'play' && name !== 'map' && name !== 'event' && name !== 'scan' && name !== 'win' && name !== 'end') {
     // Title backdrop: the ship drifts slowly across the sector while the panel sits over it.
     world.state.ship.vx = 26;
     world.state.ship.vy = 10;
@@ -82,10 +89,17 @@ export function stageShot(name, world) {
     }
     return { screen: world.state.fuel <= 0 ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score, scanReady: false };
   }
+  if (name === 'event') {
+    // Signal event: two bodies charted and the distress beacon awaiting the
+    // captain's call, choice card up over the dimmed sector.
+    surveyUntil(world, 2);
+    return { screen: SCREEN_PLAY, best: world.state.score, scanReady: false };
+  }
   if (name === 'scan') return stageScanShot(world);
   if (name === 'map') {
     // Star chart mid-survey: five bodies charted, route plotted to the next target.
     surveyUntil(world, 5);
+    if (world.state.pendingEvent) world.resolveEvent(0);
     const target = pickTarget(world.state, false);
     world.state.navTarget = target === null ? null : { x: target.x, y: target.y };
     return { screen: SCREEN_MAP, best: world.state.score, scanReady: false };
@@ -99,15 +113,17 @@ export function stageShot(name, world) {
     const won = world.state.charted === world.state.totalBodies;
     return { screen: won ? SCREEN_WIN : SCREEN_PLAY, best: world.state.score, scanReady: false };
   }
-  // Cover: four bodies charted, then keep flying until the drive is lit mid-route,
-  // so the frame shows thrust, trail, route line and a rich log all at once.
-  surveyUntil(world, 4);
+  // Cover: five bodies charted, then keep flying until the drive is lit mid-route
+  // with a score popup still in the air, so the frame shows thrust, exhaust trail,
+  // drift vector, route line, a rich log and points landing all at once.
+  surveyUntil(world, 5);
   for (let index = 0; index < 20 / STEP; index += 1) {
     pilotStep(world, false);
     const s = world.state;
-    const clear = s.bodies.every((b) => Math.hypot(b.x - s.ship.x, b.y - s.ship.y) > b.radius + 95);
+    const clear = s.bodies.every((b) => Math.hypot(b.x - s.ship.x, b.y - s.ship.y) > b.radius + 55);
     const inFrame = s.ship.x > 190 && s.ship.x < 820 && s.ship.y > 150 && s.ship.y < 540;
-    if (index > 0.8 / STEP && s.ship.thrusting && s.navTarget && clear && inFrame && !s.scanning) break;
+    const lively = s.popups.length > 0 || index > 7 / STEP;
+    if (index > 0.8 / STEP && s.ship.thrusting && s.navTarget && clear && inFrame && !s.scanning && lively) break;
   }
   const near = world.nearestScannable();
   return {
