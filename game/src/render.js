@@ -1,10 +1,14 @@
 // Drawing only: the sector's state and the current screen in, pixels out. The 1280x720
 // playfield is scaled to fit the window and centred, the margin filled with the backdrop
-// colour. Original art throughout: gradient suns and planets with terminator shadow and
-// rings, pulsing anomalies, glowing Aether crystals, a vector survey ship with an engine
-// flame, and a discovery-log panel on the right. Canvas text for the HUD and the panels.
-import { FIELD, FONT, LOG_PANEL, PALETTE, SCAN_RANGE, SHIP } from './config.js';
+// colour. This file orchestrates a frame — backdrop, orbits, the banking survey ship with
+// its drift vector and engine flame, score popups, panels, the star chart, the signal-event
+// choice card and the victory catalogue — while bodies.js paints the sun, planets and
+// anomalies and hud.js paints the gauges, scan readout and discovery log.
+import { FIELD, FONT, LOG_PANEL, PALETTE } from './config.js';
 import { createRandom } from './random.js';
+import { drawAnomaly, drawAsteroids, drawCanister, drawCrystal, drawPlanet, drawSun } from './bodies.js';
+import { drawHud, drawLog, drawMessage, drawScanCard, HUD_H, SCAN_BUTTON } from './hud.js';
+import { surveyorGrade } from './events.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -12,27 +16,6 @@ export const SCREEN_PAUSED = 'paused';
 export const SCREEN_WIN = 'win';
 export const SCREEN_OVER = 'over';
 export const SCREEN_MAP = 'map';
-
-const HUD_H = 64;
-/** The scan button, in field coordinates. */
-const SCAN_BUTTON = { x: 24, y: 652, w: 176, h: 48 };
-
-function wrapText(ctx, text, maxWidth) {
-  const words = text.split(' ');
-  const lines = [];
-  let line = '';
-  for (const word of words) {
-    const test = line === '' ? word : `${line} ${word}`;
-    if (ctx.measureText(test).width > maxWidth && line !== '') {
-      lines.push(line);
-      line = word;
-    } else {
-      line = test;
-    }
-  }
-  if (line !== '') lines.push(line);
-  return lines;
-}
 
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
@@ -73,6 +56,9 @@ export function createRenderer(canvas) {
     context.arcTo(x, y, x + w, y, r);
     context.closePath();
   }
+
+  // The bundle handed to bodies.js and hud.js: the context plus the text helpers.
+  const gfx = { ctx: context, text, font, roundRect };
 
   function drawBackground(state) {
     const g = context.createLinearGradient(0, 0, 0, FIELD.height);
@@ -121,29 +107,6 @@ export function createRenderer(canvas) {
     context.setLineDash([]);
   }
 
-  function drawAsteroids(state) {
-    for (const a of state.asteroids || []) {
-      context.save();
-      context.translate(a.x, a.y);
-      context.rotate(a.rot);
-      context.fillStyle = '#6e6257';
-      context.beginPath();
-      for (let i = 0; i < 7; i += 1) {
-        const ang = (i / 7) * Math.PI * 2;
-        const rr = a.r * (0.72 + 0.4 * Math.abs(Math.sin(a.seed * 9 + i * 2.3)));
-        if (i === 0) context.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
-        else context.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
-      }
-      context.closePath();
-      context.fill();
-      context.fillStyle = 'rgba(255,235,200,0.35)';
-      context.beginPath();
-      context.arc(-a.r * 0.3, -a.r * 0.3, a.r * 0.32, 0, Math.PI * 2);
-      context.fill();
-      context.restore();
-    }
-  }
-
   function drawParticles(state) {
     for (const p of state.particles || []) {
       context.globalAlpha = Math.max(0, p.life / p.maxLife);
@@ -155,320 +118,10 @@ export function createRenderer(canvas) {
     context.globalAlpha = 1;
   }
 
-  function drawSun(sun, elapsed) {
-    const pulse = 1 + 0.03 * Math.sin(elapsed * 0.8);
-    const glow = context.createRadialGradient(sun.x, sun.y, 0, sun.x, sun.y, sun.radius * 3.2 * pulse);
-    glow.addColorStop(0, 'rgba(255, 214, 130, 0.55)');
-    glow.addColorStop(0.4, 'rgba(255, 170, 80, 0.18)');
-    glow.addColorStop(1, 'rgba(255, 170, 80, 0)');
-    context.fillStyle = glow;
-    context.fillRect(sun.x - sun.radius * 3.2, sun.y - sun.radius * 3.2, sun.radius * 6.4, sun.radius * 6.4);
-    const core = context.createRadialGradient(sun.x - 10, sun.y - 10, 4, sun.x, sun.y, sun.radius);
-    core.addColorStop(0, '#fff6d8');
-    core.addColorStop(0.55, '#ffd67e');
-    core.addColorStop(1, '#ff9a3c');
-    context.fillStyle = core;
-    context.beginPath();
-    context.arc(sun.x, sun.y, sun.radius, 0, Math.PI * 2);
-    context.fill();
-  }
-
-  function drawPlanet(body, sun, elapsed) {
-    const { x, y, radius: r } = body;
-    // Atmosphere halo.
-    const halo = context.createRadialGradient(x, y, r * 0.9, x, y, r * 1.45);
-    halo.addColorStop(0, body.light + '44');
-    halo.addColorStop(1, body.light + '00');
-    context.fillStyle = halo;
-    context.beginPath();
-    context.arc(x, y, r * 1.45, 0, Math.PI * 2);
-    context.fill();
-    // Rings behind the globe.
-    if (body.ring) {
-      context.save();
-      context.translate(x, y);
-      context.rotate(-0.42);
-      context.strokeStyle = body.light;
-      context.globalAlpha = 0.55;
-      context.lineWidth = r * 0.14;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.75, r * 0.42, 0, Math.PI, Math.PI * 2);
-      context.stroke();
-      context.globalAlpha = 0.3;
-      context.lineWidth = r * 0.07;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.95, r * 0.5, 0, Math.PI, Math.PI * 2);
-      context.stroke();
-      context.restore();
-      context.globalAlpha = 1;
-    }
-    // Globe with a vertical light gradient.
-    const g = context.createRadialGradient(x - r * 0.4, y - r * 0.45, r * 0.1, x, y, r);
-    g.addColorStop(0, body.light);
-    g.addColorStop(0.55, body.base);
-    g.addColorStop(1, body.dark);
-    context.fillStyle = g;
-    context.beginPath();
-    context.arc(x, y, r, 0, Math.PI * 2);
-    context.fill();
-    // Surface bands (gas giant) or patches (rocky worlds).
-    context.save();
-    context.beginPath();
-    context.arc(x, y, r, 0, Math.PI * 2);
-    context.clip();
-    if (body.name === 'Pyralis') {
-      for (let i = -2; i <= 2; i += 1) {
-        context.globalAlpha = i % 2 === 0 ? 0.22 : 0.12;
-        context.fillStyle = i % 2 === 0 ? '#fff2c8' : '#8a5c26';
-        context.fillRect(x - r, y + i * r * 0.42 - r * 0.16, r * 2, r * 0.32);
-      }
-      context.globalAlpha = 0.35;
-      context.fillStyle = '#c65a3c';
-      context.beginPath();
-      context.ellipse(x + r * 0.3, y + r * 0.25, r * 0.34, r * 0.2, 0, 0, Math.PI * 2);
-      context.fill();
-    } else {
-      context.globalAlpha = 0.22;
-      context.fillStyle = body.dark;
-      for (let i = 0; i < 4; i += 1) {
-        const a = body.band + i * 1.7;
-        context.beginPath();
-        context.ellipse(x + Math.cos(a) * r * 0.5, y + Math.sin(a) * r * 0.45, r * 0.36, r * 0.22, a, 0, Math.PI * 2);
-        context.fill();
-      }
-      context.globalAlpha = 1;
-      if (body.name === 'Kessho') { // polar caps + ice cracks
-        context.fillStyle = 'rgba(255,255,255,0.9)';
-        context.beginPath(); context.ellipse(x, y - r * 0.86, r * 0.55, r * 0.24, 0, 0, Math.PI * 2); context.fill();
-        context.beginPath(); context.ellipse(x, y + r * 0.88, r * 0.48, r * 0.2, 0, 0, Math.PI * 2); context.fill();
-        context.strokeStyle = 'rgba(90,140,180,0.7)'; context.lineWidth = 1.6;
-        context.beginPath(); context.moveTo(x - r * 0.6, y + r * 0.1); context.lineTo(x - r * 0.1, y - r * 0.25); context.lineTo(x + r * 0.5, y + r * 0.05); context.stroke();
-      } else if (body.name === 'Ostryn') { // glowing lava cracks
-        context.strokeStyle = '#ffb347'; context.lineWidth = 2.4;
-        context.shadowColor = '#ff7a3c'; context.shadowBlur = 8;
-        for (let i = 0; i < 3; i += 1) {
-          const a = body.band + i * 2.2;
-          context.beginPath();
-          context.moveTo(x + Math.cos(a) * r * 0.15, y + Math.sin(a) * r * 0.15);
-          context.lineTo(x + Math.cos(a + 0.5) * r * 0.55, y + Math.sin(a + 0.5) * r * 0.55);
-          context.lineTo(x + Math.cos(a + 0.2) * r * 0.9, y + Math.sin(a + 0.2) * r * 0.9);
-          context.stroke();
-        }
-        context.shadowBlur = 0;
-      } else if (body.name === 'Nerev' || body.name === 'Talmar') { // continents + cloud swirls
-        context.fillStyle = body.name === 'Nerev' ? 'rgba(120,200,140,0.75)' : 'rgba(240,230,160,0.5)';
-        for (let i = 0; i < 3; i += 1) {
-          const a = body.band + i * 2.4;
-          context.beginPath();
-          context.ellipse(x + Math.cos(a) * r * 0.45, y + Math.sin(a) * r * 0.4, r * 0.3, r * 0.18, a, 0, Math.PI * 2);
-          context.fill();
-        }
-        context.strokeStyle = 'rgba(255,255,255,0.65)'; context.lineWidth = 3;
-        for (let i = 0; i < 3; i += 1) {
-          context.beginPath();
-          context.arc(x, y, r * (0.45 + i * 0.22), body.band + i * 1.9, body.band + i * 1.9 + 1.7);
-          context.stroke();
-        }
-      } else if (body.name === 'Virelia') { // dune stripes + dust storm
-        context.strokeStyle = 'rgba(122,78,34,0.55)'; context.lineWidth = 2.2;
-        for (let i = -2; i <= 2; i += 1) {
-          context.beginPath();
-          context.arc(x, y + i * r * 0.34, r * 0.82, 0.25, Math.PI - 0.25);
-          context.stroke();
-        }
-        context.fillStyle = 'rgba(238,192,132,0.5)';
-        context.beginPath(); context.ellipse(x + r * 0.3, y - r * 0.2, r * 0.34, r * 0.18, -0.4, 0, Math.PI * 2); context.fill();
-      }
-    }
-    // Terminator: the side away from the sun is in shadow.
-    const sunAngle = Math.atan2(sun.y - y, sun.x - x);
-    const shade = context.createLinearGradient(
-      x + Math.cos(sunAngle) * r, y + Math.sin(sunAngle) * r,
-      x - Math.cos(sunAngle) * r, y - Math.sin(sunAngle) * r,
-    );
-    shade.addColorStop(0, 'rgba(0,0,10,0)');
-    shade.addColorStop(1, 'rgba(0,0,10,0.55)');
-    context.globalAlpha = 1;
-    context.fillStyle = shade;
-    context.fillRect(x - r, y - r, r * 2, r * 2);
-    context.restore();
-    // Rings in front of the globe.
-    if (body.ring) {
-      context.save();
-      context.translate(x, y);
-      context.rotate(-0.42);
-      context.strokeStyle = body.light;
-      context.globalAlpha = 0.75;
-      context.lineWidth = r * 0.14;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.75, r * 0.42, 0, 0, Math.PI);
-      context.stroke();
-      context.globalAlpha = 0.4;
-      context.lineWidth = r * 0.07;
-      context.beginPath();
-      context.ellipse(0, 0, r * 1.95, r * 0.5, 0, 0, Math.PI);
-      context.stroke();
-      context.restore();
-      context.globalAlpha = 1;
-    }
-    // Charted marker: a small gold ring + tick.
-    if (body.charted) {
-      context.strokeStyle = PALETTE.gold;
-      context.globalAlpha = 0.9;
-      context.lineWidth = 2.5;
-      context.setLineDash([6, 5]);
-      context.beginPath();
-      context.arc(x, y, r + 12, 0, Math.PI * 2);
-      context.stroke();
-      context.setLineDash([]);
-      context.globalAlpha = 1;
-    }
-    // Orbiting moon on the worlds that have one.
-    if (body.moon) {
-      const ma = elapsed * 0.35 + body.band;
-      const mx = x + Math.cos(ma) * (r + 26);
-      const my = y + Math.sin(ma) * (r + 26) * 0.55;
-      context.strokeStyle = 'rgba(200,215,255,0.25)';
-      context.lineWidth = 1;
-      context.beginPath();
-      context.ellipse(x, y, r + 26, (r + 26) * 0.55, 0, 0, Math.PI * 2);
-      context.stroke();
-      const mg = context.createRadialGradient(mx - 2, my - 2, 1, mx, my, 7);
-      mg.addColorStop(0, '#f2f4f8'); mg.addColorStop(1, '#8a93a8');
-      context.fillStyle = mg;
-      context.beginPath(); context.arc(mx, my, 6.5, 0, Math.PI * 2); context.fill();
-    }
-    drawLabel(body, x, y + r + 14);
-  }
-
-  /** Name plate under a body: name, kind, and charted/unscanned state on a dark pill. */
-  function drawLabel(body, x, y) {
-    const title = body.charted ? `✓ ${body.name}` : body.name;
-    const kind = body.type.replace(' world', '');
-    const sub = body.charted ? `${kind} · ${body.temp}` : `${kind} · unscanned`;
-    context.font = font(15, 'bold');
-    const w = Math.max(context.measureText(title).width, context.measureText(sub).width) + 20;
-    context.fillStyle = 'rgba(5, 8, 18, 0.72)';
-    roundRect(x - w / 2, y, w, 38, 8);
-    context.fill();
-    context.strokeStyle = body.charted ? 'rgba(242,201,76,0.55)' : 'rgba(127,178,255,0.35)';
-    context.lineWidth = 1;
-    roundRect(x - w / 2, y, w, 38, 8);
-    context.stroke();
-    text(title, x, y + 16, 15, body.charted ? PALETTE.gold : PALETTE.text, 'center', 'bold');
-    text(sub, x, y + 32, 11.5, PALETTE.muted, 'center');
-  }
-
-  function drawAnomaly(body, elapsed) {
-    const { x, y, radius: r } = body;
-    const pulse = 1 + 0.12 * Math.sin(elapsed * 2 + body.phase);
-    const glow = context.createRadialGradient(x, y, 0, x, y, r * 3.2 * pulse);
-    glow.addColorStop(0, body.color);
-    glow.addColorStop(0.45, body.color + '55');
-    glow.addColorStop(1, body.color + '00');
-    context.globalAlpha = 0.75;
-    context.fillStyle = glow;
-    context.beginPath();
-    context.arc(x, y, r * 3.2 * pulse, 0, Math.PI * 2);
-    context.fill();
-    context.globalAlpha = 1;
-    if (body.name === 'Derelict Ark') {
-      // A tiny derelict ship: hull, broken mast, blinking beacon.
-      context.save();
-      context.translate(x, y);
-      context.rotate(0.5);
-      context.fillStyle = '#8a8f9e';
-      roundRect(-16, -5, 32, 10, 4);
-      context.fill();
-      context.fillStyle = '#5a5f6e';
-      context.fillRect(2, -14, 3, 9);
-      context.fillStyle = Math.floor(elapsed * 2 + body.phase) % 2 === 0 ? '#ff5a4e' : '#571d10';
-      context.beginPath();
-      context.arc(-12, -8, 3, 0, Math.PI * 2);
-      context.fill();
-      context.restore();
-    } else {
-      // Swirling arcs for the nebula and the rift.
-      for (let i = 0; i < 3; i += 1) {
-        context.strokeStyle = body.color;
-        context.globalAlpha = 0.85 - i * 0.22;
-        context.lineWidth = 2.5;
-        context.beginPath();
-        context.arc(x, y, r * (0.55 + i * 0.35), elapsed * (0.6 + i * 0.2) + body.phase + i, elapsed * (0.6 + i * 0.2) + body.phase + i + 3.6);
-        context.stroke();
-      }
-      context.globalAlpha = 1;
-      context.fillStyle = '#ffffff';
-      context.beginPath();
-      context.arc(x, y, 3.5, 0, Math.PI * 2);
-      context.fill();
-    }
-    if (body.charted) {
-      context.strokeStyle = PALETTE.gold;
-      context.globalAlpha = 0.9;
-      context.lineWidth = 2.5;
-      context.setLineDash([6, 5]);
-      context.beginPath();
-      context.arc(x, y, r + 14, 0, Math.PI * 2);
-      context.stroke();
-      context.setLineDash([]);
-      context.globalAlpha = 1;
-    }
-    drawLabel(body, x, y + r + 16);
-  }
-
-  function drawCrystal(c, elapsed) {
-    if (!c.active) return;
-    const pulse = 1 + 0.18 * Math.sin(elapsed * 3 + c.phase);
-    const s = 9 * pulse;
-    const glow = context.createRadialGradient(c.x, c.y, 0, c.x, c.y, s * 2.6);
-    glow.addColorStop(0, 'rgba(77, 232, 210, 0.6)');
-    glow.addColorStop(1, 'rgba(77, 232, 210, 0)');
-    context.fillStyle = glow;
-    context.beginPath();
-    context.arc(c.x, c.y, s * 2.6, 0, Math.PI * 2);
-    context.fill();
-    context.save();
-    context.translate(c.x, c.y);
-    context.rotate(Math.sin(elapsed * 1.2 + c.phase) * 0.25);
-    context.fillStyle = '#4de8d2';
-    context.beginPath();
-    context.moveTo(0, -s);
-    context.lineTo(s * 0.7, 0);
-    context.lineTo(0, s);
-    context.lineTo(-s * 0.7, 0);
-    context.closePath();
-    context.fill();
-    context.fillStyle = '#d8fff8';
-    context.beginPath();
-    context.moveTo(0, -s * 0.55);
-    context.lineTo(s * 0.35, 0);
-    context.lineTo(0, s * 0.55);
-    context.lineTo(-s * 0.35, 0);
-    context.closePath();
-    context.fill();
-    context.restore();
-  }
-
-  function drawCanister(c, elapsed) {
-    if (!c.active) return;
-    const pulse = 1 + 0.1 * Math.sin(elapsed * 2 + c.phase);
-    context.save();
-    context.translate(c.x, c.y);
-    context.scale(pulse, pulse);
-    context.fillStyle = '#ffb347';
-    roundRect(-11, -9, 22, 18, 4);
-    context.fill();
-    context.fillStyle = '#7a4e12';
-    context.fillRect(-3, -9, 6, 18);
-    text('F', 0, 5, 13, '#201400', 'center', 'bold');
-    context.restore();
-  }
-
+  /** The survey ship: a banking dart with swept wings, nav lights and an engine flame
+   *  that stretches white-hot under boost. */
   function drawShip(ship, elapsed) {
     const { x, y, angle } = ship;
-    // Nav line to the target.
-    // (Drawn by the caller when a target exists.)
     // Soft glow so the ship reads at a glance, even shrunk on a contact sheet.
     const glow = context.createRadialGradient(x, y, 0, x, y, 44);
     glow.addColorStop(0, 'rgba(127, 220, 255, 0.35)');
@@ -477,13 +130,15 @@ export function createRenderer(canvas) {
     context.beginPath(); context.arc(x, y, 44, 0, Math.PI * 2); context.fill();
     context.save();
     context.translate(x, y);
-    context.rotate(angle);
-    context.scale(1.5, 1.5);
+    // Banking into the turn: the hull rolls, foreshortening the far wing.
+    context.rotate(angle + (ship.bank || 0) * 0.14);
+    context.scale(1.5, 1.5 * (1 - Math.abs(ship.bank || 0) * 0.36));
     if (ship.thrusting) {
-      const flame = 22 + 9 * Math.sin(elapsed * 40);
+      const flame = (ship.boosting ? 40 : 22) + 9 * Math.sin(elapsed * 40);
       const fg = context.createLinearGradient(-12, 0, -12 - flame, 0);
-      fg.addColorStop(0, '#ffd67e');
-      fg.addColorStop(1, 'rgba(255, 90, 60, 0)');
+      fg.addColorStop(0, ship.boosting ? '#eaf6ff' : '#ffd67e');
+      fg.addColorStop(0.5, ship.boosting ? '#7fb2ff' : '#ffb347');
+      fg.addColorStop(1, ship.boosting ? 'rgba(77, 140, 255, 0)' : 'rgba(255, 90, 60, 0)');
       context.fillStyle = fg;
       context.beginPath();
       context.moveTo(-12, -5);
@@ -531,212 +186,95 @@ export function createRenderer(canvas) {
     context.fillStyle = blink ? '#123d22' : '#7CFC9A';
     context.beginPath(); context.arc(-10, 11, 1.8, 0, Math.PI * 2); context.fill();
     context.restore();
-    // Scan flash ring.
-    // (Drawn by the caller when scanFlash > 0.)
   }
 
-  function drawHud(state, scanReady) {
-    context.fillStyle = 'rgba(5, 8, 18, 0.88)';
-    context.fillRect(0, 0, LOG_PANEL.x, HUD_H);
-    context.fillStyle = PALETTE.panelBorder;
-    context.fillRect(0, HUD_H, LOG_PANEL.x, 1);
-    text('AETHER SURVEY', 20, 27, 19, PALETTE.text, 'left', 'bold');
-    text('SECTOR AETHER-7 · TAB = STAR CHART', 20, 49, 11, PALETTE.muted, 'left');
-    // Three resource bars: fuel, oxygen, hull — the route is a three-way decision.
-    const bar = (x, label, value, color) => {
-      text(label, x, 24, 11.5, PALETTE.muted, 'left', 'bold');
-      text(`${Math.ceil(value)}`, x + 86, 24, 13, value <= 22 ? PALETTE.danger : PALETTE.text, 'right', 'bold');
-      context.fillStyle = '#1a2238';
-      roundRect(x, 30, 88, 13, 6);
-      context.fill();
-      context.fillStyle = value <= 22 ? PALETTE.danger : color;
-      if (value > 0) { roundRect(x, 30, Math.max(12, 88 * Math.min(1, value / 100)), 13, 6); context.fill(); }
-      context.strokeStyle = 'rgba(255,255,255,0.18)';
-      context.lineWidth = 1;
-      roundRect(x, 30, 88, 13, 6);
-      context.stroke();
-    };
-    bar(196, 'FUEL', state.fuel, PALETTE.fuel);
-    bar(300, 'O₂', state.oxygen, PALETTE.oxygen);
-    bar(404, 'HULL', state.hull, PALETTE.hull);
-    // Crystals.
-    context.fillStyle = PALETTE.crystal;
-    context.save();
-    context.translate(522, 36);
-    context.rotate(Math.PI / 4);
-    context.fillRect(-7, -7, 14, 14);
-    context.restore();
-    text(`${state.crystalsCollected}`, 538, 40, 20, PALETTE.text, 'left', 'bold');
-    text('AETHER ◆', 522, 58, 10.5, PALETTE.muted, 'left');
-    // Charted count.
-    text('CHARTED', 648, 24, 11.5, PALETTE.muted, 'left', 'bold');
-    text(`${state.charted} / ${state.totalBodies}`, 648, 46, 19, state.charted === state.totalBodies ? PALETTE.gold : PALETTE.text, 'left', 'bold');
-    // Score.
-    text('SCORE', 742, 24, 11.5, PALETTE.muted, 'left', 'bold');
-    text(`${state.score}`, 742, 46, 19, PALETTE.gold, 'left', 'bold');
-    // Time + contracts done.
-    const mins = Math.floor(state.elapsed / 60);
-    const secs = Math.floor(state.elapsed % 60);
-    text('TIME', 838, 24, 11.5, PALETTE.muted, 'left', 'bold');
-    text(`${mins}:${String(secs).padStart(2, '0')}`, 838, 46, 19, PALETTE.muted, 'left');
-    if (state.hazard) text(state.hazard, 484, 86, 14, PALETTE.danger, 'center', 'bold');
-    // Scan button.
-    const b = SCAN_BUTTON;
-    context.fillStyle = scanReady ? '#1d5c33' : '#16203a';
-    roundRect(b.x, b.y, b.w, b.h, 9);
-    context.fill();
-    context.strokeStyle = scanReady ? PALETTE.scan : PALETTE.panelBorder;
+  /** Drift vector: where inertia is actually taking the ship, dashed white with a
+   *  chevron — thrust and drift are different directions and the frame says so. */
+  function drawDriftVector(state) {
+    const ship = state.ship;
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (speed < 16) return;
+    const tx = ship.x + ship.vx * 0.62;
+    const ty = ship.y + ship.vy * 0.62;
+    context.strokeStyle = 'rgba(238, 241, 245, 0.55)';
     context.lineWidth = 2;
-    roundRect(b.x, b.y, b.w, b.h, 9);
-    context.stroke();
-    text('SCAN  [E]', b.x + b.w / 2, b.y + 30, 18, scanReady ? '#c8ffd8' : PALETTE.muted, 'center', 'bold');
-    // Hint line under the button.
-    text('Click = nav target · ↑ thrust · E scan · Tab star chart', b.x + b.w + 16, b.y + 30, 13.5, PALETTE.muted, 'left');
-  }
-
-  /** Last scan readout card, bottom-right of the playfield: what the scan answered. */
-  function drawScanCard(state) {
-    const body = state.lastScan;
-    if (!body) return;
-    const w = 292;
-    const h = 80;
-    const x = 16;
-    const y = HUD_H + 12;
-    context.fillStyle = 'rgba(8, 14, 30, 0.9)';
-    roundRect(x, y, w, h, 10);
-    context.fill();
-    context.strokeStyle = PALETTE.scan;
-    context.lineWidth = 1.6;
-    roundRect(x, y, w, h, 10);
-    context.stroke();
-    text(`◉ SCAN: ${body.name.toUpperCase()}`, x + 14, y + 22, 15, PALETTE.scan, 'left', 'bold');
-    text(`${body.type} · ${body.temp} · ${body.grav}`, x + 14, y + 42, 13.5, PALETTE.text, 'left');
-    text(`Atmosphere: ${body.atmo} · Yield: ${body.yield}`, x + 14, y + 62, 12.5, PALETTE.gold, 'left');
-  }
-
-  const LOG_COLORS = { info: PALETTE.text, planet: PALETTE.gold, anomaly: '#c9a6ff', crystal: PALETTE.crystal, warn: PALETTE.danger, win: PALETTE.scan, contract: PALETTE.contract };
-
-  function drawLog(state) {
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(LOG_PANEL.x, 0, LOG_PANEL.width, FIELD.height);
-    context.fillStyle = PALETTE.panelBorder;
-    context.fillRect(LOG_PANEL.x, 0, 1, FIELD.height);
-    text('DISCOVERY LOG', LOG_PANEL.x + 18, 30, 16, PALETTE.text, 'left', 'bold');
-    text(`${state.charted}/${state.totalBodies} bodies charted`, LOG_PANEL.x + 18, 52, 13, PALETTE.muted, 'left');
-    context.fillStyle = PALETTE.panelBorder;
-    context.fillRect(LOG_PANEL.x + 18, 62, LOG_PANEL.width - 36, 1);
-    // Progress dots: one per body, gold when charted.
-    const dotY = 84;
-    state.bodies.forEach((body, i) => {
-      const dx = LOG_PANEL.x + 26 + i * 30;
-      context.fillStyle = body.charted ? PALETTE.gold : '#2a3350';
-      context.beginPath();
-      context.arc(dx, dotY, 7, 0, Math.PI * 2);
-      context.fill();
-      if (body.charted) {
-        context.strokeStyle = '#201400';
-        context.lineWidth = 2;
-        context.beginPath();
-        context.moveTo(dx - 3.5, dotY);
-        context.lineTo(dx - 1, dotY + 3);
-        context.lineTo(dx + 4, dotY - 3.5);
-        context.stroke();
-      }
-    });
-    context.fillStyle = PALETTE.panelBorder;
-    context.fillRect(LOG_PANEL.x + 18, 100, LOG_PANEL.width - 36, 1);
-    // Entries, newest at the bottom.
-    const entries = state.log.slice(-LOG_PANEL.maxEntries);
-    let y = 128;
-    context.font = font(14);
-    for (const entry of entries) {
-      const lines = wrapText(context, entry.text, LOG_PANEL.width - 44);
-      context.fillStyle = LOG_COLORS[entry.kind] || PALETTE.text;
-      context.beginPath();
-      context.arc(LOG_PANEL.x + 22, y - 4, 3.5, 0, Math.PI * 2);
-      context.fill();
-      for (const line of lines) {
-        context.fillText(line, LOG_PANEL.x + 34, y);
-        y += 18;
-      }
-      y += 8;
-    }
-    if (entries.length === 0) {
-      context.fillStyle = PALETTE.muted;
-      context.fillText('Nothing found yet.', LOG_PANEL.x + 34, y);
-    }
-    // Contracts block: side goals that pay for detours.
-    const cy = 452;
-    context.fillStyle = PALETTE.panelBorder;
-    context.fillRect(LOG_PANEL.x + 18, cy - 18, LOG_PANEL.width - 36, 1);
-    text('CONTRACTS', LOG_PANEL.x + 18, cy + 2, 13, PALETTE.contract, 'left', 'bold');
-    (state.contracts || []).forEach((c, i) => {
-      const yy = cy + 24 + i * 34;
-      text(c.done ? '✓' : '○', LOG_PANEL.x + 18, yy, 14, c.done ? PALETTE.scan : PALETTE.muted, 'left', 'bold');
-      text(c.text, LOG_PANEL.x + 38, yy, 12.5, c.done ? PALETTE.muted : PALETTE.text, 'left');
-      text(c.reward, LOG_PANEL.x + 38, yy + 15, 11.5, PALETTE.gold, 'left');
-    });
-    drawMinimap(state);
-    // Footer: controls reminder.
-    context.fillStyle = PALETTE.muted;
-    context.font = font(12);
-    context.fillText('↑ thrust · ← → steer · S brake · E scan', LOG_PANEL.x + 18, FIELD.height - 28);
-    context.fillText('Click nav · Tab chart · P pause · M mute', LOG_PANEL.x + 18, FIELD.height - 10);
-  }
-
-  /** Sector minimap in the log panel: sun, bodies, ship and nav line at a glance. */
-  function drawMinimap(state) {
-    const mx = LOG_PANEL.x + 18;
-    const my = 578;
-    const mw = LOG_PANEL.width - 36;
-    const mh = 92;
-    text(`SECTOR MAP${state.upgrades.length ? ` · ⚙ ${state.upgrades.join(' + ')}` : ''}`, mx, my - 6, 12, PALETTE.accent, 'left', 'bold');
-    context.fillStyle = 'rgba(6, 10, 24, 0.92)';
-    roundRect(mx, my, mw, mh, 8);
-    context.fill();
-    context.strokeStyle = PALETTE.panelBorder;
-    context.lineWidth = 1;
-    roundRect(mx, my, mw, mh, 8);
-    context.stroke();
-    const sx = (v) => mx + (v / LOG_PANEL.x) * mw;
-    const sy = (v) => my + (v / FIELD.height) * mh;
-    context.fillStyle = '#ffd67e';
-    context.beginPath(); context.arc(sx(560), sy(340), 5, 0, Math.PI * 2); context.fill();
-    for (const b of state.bodies) {
-      context.fillStyle = b.charted ? PALETTE.gold : (b.kind === 'anomaly' ? '#c9a6ff' : PALETTE.accent);
-      context.beginPath(); context.arc(sx(b.x), sy(b.y), b.charted ? 3.4 : 2.8, 0, Math.PI * 2); context.fill();
-    }
-    if (state.navTarget) {
-      context.strokeStyle = PALETTE.route;
-      context.setLineDash([3, 3]);
-      context.beginPath();
-      context.moveTo(sx(state.ship.x), sy(state.ship.y));
-      context.lineTo(sx(state.navTarget.x), sy(state.navTarget.y));
-      context.stroke();
-      context.setLineDash([]);
-    }
-    context.fillStyle = '#ffffff';
-    context.save();
-    context.translate(sx(state.ship.x), sy(state.ship.y));
-    context.rotate(state.ship.angle);
+    context.setLineDash([3, 6]);
     context.beginPath();
-    context.moveTo(7, 0); context.lineTo(-5, -4); context.lineTo(-5, 4); context.closePath();
-    context.fill();
-    context.restore();
+    context.moveTo(ship.x, ship.y);
+    context.lineTo(tx, ty);
+    context.stroke();
+    context.setLineDash([]);
+    const a = Math.atan2(ship.vy, ship.vx);
+    context.strokeStyle = 'rgba(238, 241, 245, 0.8)';
+    context.beginPath();
+    context.moveTo(tx, ty);
+    context.lineTo(tx - Math.cos(a - 0.45) * 11, ty - Math.sin(a - 0.45) * 11);
+    context.moveTo(tx, ty);
+    context.lineTo(tx - Math.cos(a + 0.45) * 11, ty - Math.sin(a + 0.45) * 11);
+    context.stroke();
   }
 
-  function drawMessage(state) {
-    if (state.messageTimer <= 0 || !state.message) return;
-    context.font = font(15);
-    const w = context.measureText(state.message).width + 32;
+  /** Floating score popups where the points landed, rising and fading. */
+  function drawPopups(state) {
+    for (const p of state.popups || []) {
+      context.globalAlpha = Math.min(1, (p.life / p.maxLife) * 1.6);
+      text(p.text, p.x, p.y, 16, p.color, 'center', 'bold');
+    }
+    context.globalAlpha = 1;
+  }
+
+  /** The two option cards of a signal event, in field coordinates (click targets). */
+  function eventOptionRects() {
+    const x = (LOG_PANEL.x - 640) / 2;
+    return [
+      { x: x + 24, y: 386, w: 284, h: 104 },
+      { x: x + 332, y: 386, w: 284, h: 104 },
+    ];
+  }
+
+  /** Signal-event choice card: the survey holds its breath until the captain picks
+   *  one of two trades, by click or keys 1 / 2. */
+  function drawSignalEvent(state) {
+    const signal = state.pendingEvent;
+    if (!signal) return;
+    context.fillStyle = 'rgba(4, 6, 14, 0.66)';
+    context.fillRect(0, HUD_H, LOG_PANEL.x, FIELD.height - HUD_H);
+    const w = 640;
+    const h = 330;
     const x = (LOG_PANEL.x - w) / 2;
-    const y = FIELD.height - 116;
-    context.fillStyle = 'rgba(5, 8, 18, 0.85)';
-    roundRect(x, y - 26, w, 34, 8);
-    context.fill();
-    context.fillStyle = PALETTE.text;
-    context.textAlign = 'center';
-    context.fillText(state.message, x + w / 2, y - 4);
+    const y = 196;
+    context.fillStyle = 'rgba(12, 14, 36, 0.97)';
+    roundRect(x, y, w, h, 16); context.fill();
+    context.strokeStyle = PALETTE.contract; context.lineWidth = 2;
+    roundRect(x, y, w, h, 16); context.stroke();
+    text(signal.title, LOG_PANEL.x / 2, y + 46, 27, PALETTE.contract, 'center', 'bold');
+    text('SIGNAL EVENT — the survey clock holds while you decide', LOG_PANEL.x / 2, y + 72, 12.5, PALETTE.muted, 'center', 'bold');
+    // Fiction line, wrapped by hand to the card width.
+    context.font = font(15.5);
+    const words = signal.body.split(' ');
+    let line = '';
+    let ly = y + 104;
+    for (const word of words) {
+      const test = line === '' ? word : `${line} ${word}`;
+      if (context.measureText(test).width > w - 72 && line !== '') {
+        text(line, LOG_PANEL.x / 2, ly, 15.5, PALETTE.text, 'center');
+        ly += 23;
+        line = word;
+      } else line = test;
+    }
+    if (line !== '') text(line, LOG_PANEL.x / 2, ly, 15.5, PALETTE.text, 'center');
+    eventOptionRects().forEach((r, i) => {
+      const option = signal.options[i];
+      context.fillStyle = 'rgba(22, 32, 58, 0.95)';
+      roundRect(r.x, r.y, r.w, r.h, 12); context.fill();
+      context.strokeStyle = i === 0 ? PALETTE.accent : PALETTE.crystal;
+      context.lineWidth = 1.8;
+      roundRect(r.x, r.y, r.w, r.h, 12); context.stroke();
+      text(`${i + 1}`, r.x + 22, r.y + 34, 20, i === 0 ? PALETTE.accent : PALETTE.crystal, 'center', 'bold');
+      text(option.label, r.x + 44, r.y + 34, 16.5, PALETTE.text, 'left', 'bold');
+      text(option.detail, r.x + 44, r.y + 62, 13.5, PALETTE.gold, 'left');
+      text(`press ${i + 1} or click`, r.x + 44, r.y + 86, 11.5, PALETTE.muted, 'left');
+    });
   }
 
   function drawPanel(title, lines, prompt, accent) {
@@ -763,11 +301,41 @@ export function createRenderer(canvas) {
 
   /** Full star-chart overlay (Tab/C): orbits, every body named, route + fuel estimate. */
   function drawStarChart(state, sun) {
-    context.fillStyle = '#040610';
+    drawBackground(state);
+    context.fillStyle = 'rgba(4, 6, 16, 0.72)';
     context.fillRect(0, 0, LOG_PANEL.x, FIELD.height);
     text('STAR CHART — SECTOR AETHER-7', 36, 48, 26, PALETTE.text, 'left', 'bold');
-    text('Gold = charted · blue = planet · violet = anomaly · dashed gold = your route', 36, 74, 14, PALETTE.muted, 'left');
+    text('Gold = charted · ◆ Aether · ⛽ canister · red ring = corona scoop zone · dashed gold = your route', 36, 74, 14, PALETTE.muted, 'left');
     drawOrbits(sun);
+    // Corona scoop zone: the red ring a dry ship can skim for fuel, at hull cost.
+    context.strokeStyle = 'rgba(255, 90, 78, 0.65)';
+    context.lineWidth = 1.8;
+    context.setLineDash([7, 6]);
+    context.beginPath();
+    context.arc(sun.x, sun.y, sun.radius + 64, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    text('corona — scoops fuel, burns hull', sun.x, sun.y - sun.radius - 74, 12, '#ff8a7e', 'center', 'bold');
+    // Asteroid belt and pickups, so the chart prices every detour.
+    for (const a of state.asteroids || []) {
+      context.fillStyle = 'rgba(200, 180, 150, 0.8)';
+      context.beginPath(); context.arc(a.x, a.y, 2.4, 0, Math.PI * 2); context.fill();
+    }
+    for (const c of state.crystals) {
+      if (!c.active) continue;
+      context.fillStyle = PALETTE.crystal;
+      context.save();
+      context.translate(c.x, c.y);
+      context.rotate(Math.PI / 4);
+      context.fillRect(-3.4, -3.4, 6.8, 6.8);
+      context.restore();
+    }
+    for (const c of state.canisters) {
+      if (!c.active) continue;
+      context.fillStyle = PALETTE.fuel;
+      roundRect(c.x - 6, c.y - 5, 12, 10, 2); context.fill();
+      text('F', c.x, c.y + 3.5, 8.5, '#201400', 'center', 'bold');
+    }
     // Sun marker.
     const sg = context.createRadialGradient(sun.x, sun.y, 0, sun.x, sun.y, 60);
     sg.addColorStop(0, 'rgba(255,214,130,0.8)'); sg.addColorStop(1, 'rgba(255,170,80,0)');
@@ -777,13 +345,40 @@ export function createRenderer(canvas) {
     context.beginPath(); context.arc(sun.x, sun.y, 17, 0, Math.PI * 2); context.fill();
     text('Aether Prime', sun.x, sun.y + 36, 13, PALETTE.gold, 'center', 'bold');
     for (const b of state.bodies) {
+      const mr = Math.max(11, b.radius * 0.5);
+      if (b.kind === 'planet' && b.ring) {
+        context.save();
+        context.translate(b.x, b.y);
+        context.rotate(-0.42);
+        context.strokeStyle = b.light;
+        context.globalAlpha = 0.7;
+        context.lineWidth = 3;
+        context.beginPath(); context.ellipse(0, 0, mr * 1.8, mr * 0.45, 0, 0, Math.PI * 2); context.stroke();
+        context.restore();
+        context.globalAlpha = 1;
+      }
+      if (b.kind === 'planet') {
+        const mg = context.createRadialGradient(b.x - mr * 0.4, b.y - mr * 0.45, mr * 0.15, b.x, b.y, mr);
+        mg.addColorStop(0, b.light);
+        mg.addColorStop(0.55, b.base);
+        mg.addColorStop(1, b.dark);
+        context.fillStyle = mg;
+      } else {
+        const mg = context.createRadialGradient(b.x, b.y, 0, b.x, b.y, mr * 1.6);
+        mg.addColorStop(0, b.color);
+        mg.addColorStop(1, b.color + '00');
+        context.fillStyle = mg;
+        context.beginPath(); context.arc(b.x, b.y, mr * 1.6, 0, Math.PI * 2); context.fill();
+        context.fillStyle = b.color;
+      }
+      context.beginPath(); context.arc(b.x, b.y, mr, 0, Math.PI * 2); context.fill();
       context.strokeStyle = b.charted ? PALETTE.gold : (b.kind === 'anomaly' ? '#c9a6ff' : PALETTE.accent);
       context.lineWidth = 2;
-      context.beginPath(); context.arc(b.x, b.y, Math.max(13, b.radius * 0.55), 0, Math.PI * 2); context.stroke();
-      context.fillStyle = b.kind === 'planet' ? b.base : b.color;
-      context.beginPath(); context.arc(b.x, b.y, Math.max(9, b.radius * 0.42), 0, Math.PI * 2); context.fill();
-      text(`${b.charted ? '✓ ' : ''}${b.name}`, b.x, b.y - Math.max(13, b.radius * 0.55) - 8, 14, b.charted ? PALETTE.gold : PALETTE.text, 'center', 'bold');
-      text(b.charted ? `${b.type} · ${b.temp}` : `${b.type} · unscanned`, b.x, b.y + Math.max(13, b.radius * 0.55) + 18, 11.5, PALETTE.muted, 'center');
+      context.setLineDash(b.charted ? [5, 4] : []);
+      context.beginPath(); context.arc(b.x, b.y, mr + 6, 0, Math.PI * 2); context.stroke();
+      context.setLineDash([]);
+      text(`${b.charted ? '✓ ' : ''}${b.name}`, b.x, b.y - mr - 14, 14, b.charted ? PALETTE.gold : PALETTE.text, 'center', 'bold');
+      text(b.charted ? `${b.type} · ${b.temp}` : `${b.type} · unscanned`, b.x, b.y + mr + 24, 11.5, PALETTE.muted, 'center');
     }
     if (state.navTarget) {
       const d = Math.hypot(state.navTarget.x - state.ship.x, state.navTarget.y - state.ship.y);
@@ -829,7 +424,21 @@ export function createRenderer(canvas) {
       text(`${b.type} · ${b.temp} · ${b.grav}`, bx + 40, by + 28, 12.5, PALETTE.muted, 'left');
       text(b.yield, bx + 40, by + 45, 12, PALETTE.crystal, 'left');
     });
+    // Surveyor grade medallion: the run's verdict, S down to C.
+    const grade = surveyorGrade(state.score, state.elapsed);
+    const gx = x + w - 62;
+    const gy = y + 56;
+    context.strokeStyle = PALETTE.gold;
+    context.lineWidth = 2.6;
+    context.beginPath(); context.arc(gx, gy, 33, 0, Math.PI * 2); context.stroke();
+    context.strokeStyle = 'rgba(242, 201, 76, 0.4)';
+    context.lineWidth = 1.2;
+    context.beginPath(); context.arc(gx, gy, 27, 0, Math.PI * 2); context.stroke();
+    text(grade.letter, gx, gy + 13, 36, PALETTE.gold, 'center', 'bold');
+    text(grade.title, gx, gy + 52, 11, PALETTE.gold, 'center', 'bold');
     const done = (state.contracts || []).filter((c) => c.done).length;
+    const parts = state.scoreParts || { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 };
+    text(`Score: bodies ${parts.bodies} · ◆ ${parts.crystals} · contracts ${parts.contracts} · streaks ${parts.streak} · signals ${parts.events} · fuel bonus ${parts.fuelBonus}`, LOG_PANEL.x / 2, y + h - 78, 13.5, PALETTE.muted, 'center');
     text(`Contracts ${done}/3 · upgrades: ${state.upgrades.join(', ') || 'none'} · time ${Math.floor(state.elapsed / 60)}:${String(Math.floor(state.elapsed % 60)).padStart(2, '0')}`, LOG_PANEL.x / 2, y + h - 52, 14.5, PALETTE.contract, 'center');
     text('Press Space or click to survey again', LOG_PANEL.x / 2, y + h - 24, 17, PALETTE.gold, 'center', 'bold');
   }
@@ -854,14 +463,14 @@ export function createRenderer(canvas) {
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
     drawBackground(state);
     drawOrbits(sun);
-    drawAsteroids(state);
-    drawSun(sun, state.elapsed);
+    drawAsteroids(gfx, state);
+    drawSun(gfx, sun, state.elapsed);
     for (const body of state.bodies) {
-      if (body.kind === 'planet') drawPlanet(body, sun, state.elapsed);
-      else drawAnomaly(body, state.elapsed);
+      if (body.kind === 'planet') drawPlanet(gfx, body, sun, state.elapsed);
+      else drawAnomaly(gfx, body, state.elapsed);
     }
-    for (const c of state.crystals) drawCrystal(c, state.elapsed);
-    for (const c of state.canisters) drawCanister(c, state.elapsed);
+    for (const c of state.crystals) drawCrystal(gfx, c, state.elapsed);
+    for (const c of state.canisters) drawCanister(gfx, c, state.elapsed);
     // Nav target marker + dashed guidance line with a live fuel estimate.
     if (state.navTarget && (screen === SCREEN_PLAY || screen === SCREEN_MAP)) {
       const t = state.navTarget;
@@ -897,7 +506,9 @@ export function createRenderer(canvas) {
       context.fill();
     }
     drawParticles(state);
+    if (screen === SCREEN_PLAY) drawDriftVector(state);
     drawShip(state.ship, state.elapsed);
+    drawPopups(state);
     // Scanner range ring around the ship when a scan is armed.
     if (scanReady && screen === SCREEN_PLAY && !state.scanning) {
       context.strokeStyle = 'rgba(124, 252, 154, 0.5)';
@@ -945,24 +556,26 @@ export function createRenderer(canvas) {
           'Pilot a survey ship across Sector Aether-7.',
           'Scan 6 planets + 3 anomalies · gather ◆ Aether · fulfil contracts.',
           'Mind ⛽ fuel, O₂ oxygen and 🛡 hull — discoveries refill them.',
-          '↑ thrust · ← → steer · E scan · click nav · Tab star chart',
+          'Answer signal events: every choice trades one gauge against another.',
+          '↑ thrust · Shift boost · ← → steer · E scan · click nav · Tab chart',
           best > 0 ? `Best score: ${best}` : 'Your first survey awaits, Captain.',
         ],
         'Press Space or click to launch',
         PALETTE.accent,
       );
-      drawLog(state);
+      drawLog(gfx, state);
       return;
     }
     if (screen === SCREEN_MAP) {
-      drawLog(state);
       drawStarChart(state, sun);
+      drawLog(gfx, state);
       return;
     }
-    drawHud(state, scanReady);
-    drawLog(state);
-    if (screen === SCREEN_PLAY) drawScanCard(state);
-    drawMessage(state);
+    drawHud(gfx, state, scanReady);
+    drawLog(gfx, state);
+    if (screen === SCREEN_PLAY) drawScanCard(gfx, state);
+    drawMessage(gfx, state);
+    if (screen === SCREEN_PLAY) drawSignalEvent(state);
     if (screen === SCREEN_PAUSED) {
       drawPanel('PAUSED', ['The sector will wait for you.'], 'Press P to resume', PALETTE.accent);
     } else if (screen === SCREEN_WIN) {
@@ -1009,5 +622,6 @@ export function createRenderer(canvas) {
       };
     },
     scanButton: SCAN_BUTTON,
+    eventOptionRects,
   };
 }
