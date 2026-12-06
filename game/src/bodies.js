@@ -49,6 +49,148 @@ export function drawSun(gfx, sun, elapsed) {
   context.beginPath();
   context.arc(sun.x, sun.y, sun.radius, 0, Math.PI * 2);
   context.fill();
+  // Corona streamers: slow-rotating flare arcs licking off the limb, and a
+  // granulated surface so the disc reads as boiling plasma, not a billiard ball.
+  context.save();
+  context.translate(sun.x, sun.y);
+  for (let i = 0; i < 9; i += 1) {
+    const a = elapsed * 0.07 + (i / 9) * Math.PI * 2;
+    const len = sun.radius * (1.25 + 0.22 * Math.sin(elapsed * 0.9 + i * 2.4));
+    context.strokeStyle = 'rgba(255, 170, 80, 0.5)';
+    context.lineWidth = 3.2;
+    context.beginPath();
+    context.arc(0, 0, len, a, a + 0.5);
+    context.stroke();
+  }
+  context.restore();
+  context.save();
+  context.beginPath();
+  context.arc(sun.x, sun.y, sun.radius, 0, Math.PI * 2);
+  context.clip();
+  for (let i = 0; i < 14; i += 1) {
+    const a = i * 2.39996; // golden-angle scatter, same every frame
+    const rr = sun.radius * 0.82 * Math.sqrt((i + 0.5) / 14);
+    const gx = sun.x + Math.cos(a) * rr;
+    const gy = sun.y + Math.sin(a) * rr;
+    context.fillStyle = i % 2 === 0 ? 'rgba(255, 246, 216, 0.35)' : 'rgba(255, 140, 50, 0.3)';
+    context.beginPath();
+    context.arc(gx, gy, 4 + (i % 4) * 1.6, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.restore();
+  text('Aether Prime', sun.x, sun.y + sun.radius + 22, 12.5, 'rgba(255, 214, 130, 0.85)', 'center', 'bold');
+}
+
+/** An Aether Gate: a swirling wormhole ring with a bright throat and name plate.
+ *  Its twin shares the sector; the dashed tether between them is drawn by render. */
+export function drawGate(gfx, gate, elapsed, cooldown) {
+  const context = gfx.ctx;
+  const { text, font, roundRect } = gfx;
+  const { x, y, radius: r } = gate;
+  const ready = cooldown <= 0;
+  const glow = context.createRadialGradient(x, y, 0, x, y, r * 2.6);
+  glow.addColorStop(0, gate.color + '88');
+  glow.addColorStop(0.5, gate.color + '33');
+  glow.addColorStop(1, gate.color + '00');
+  context.globalAlpha = ready ? 0.9 : 0.4;
+  context.fillStyle = glow;
+  context.beginPath();
+  context.arc(x, y, r * 2.6, 0, Math.PI * 2);
+  context.fill();
+  // Swirl arms winding into the throat.
+  for (let arm = 0; arm < 3; arm += 1) {
+    context.strokeStyle = gate.color;
+    context.globalAlpha = (ready ? 0.95 : 0.45) - arm * 0.22;
+    context.lineWidth = 3.4 - arm * 0.7;
+    context.beginPath();
+    for (let i = 0; i <= 22; i += 1) {
+      const t = i / 22;
+      const a = elapsed * (ready ? 1.6 : 0.5) + arm * 2.09 + t * 3.4;
+      const rr = r * (1.15 - t * 0.95);
+      const px = x + Math.cos(a) * rr;
+      const py = y + Math.sin(a) * rr * 0.92;
+      if (i === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.stroke();
+  }
+  context.globalAlpha = 1;
+  // Throat + rim.
+  const throat = context.createRadialGradient(x, y, 0, x, y, r * 0.55);
+  throat.addColorStop(0, '#ffffff');
+  throat.addColorStop(0.45, gate.color);
+  throat.addColorStop(1, 'rgba(4, 6, 16, 0)');
+  context.fillStyle = throat;
+  context.beginPath();
+  context.arc(x, y, r * 0.55, 0, Math.PI * 2);
+  context.fill();
+  context.strokeStyle = gate.color;
+  context.globalAlpha = ready ? 0.9 : 0.4;
+  context.lineWidth = 2.2;
+  context.setLineDash([7, 6]);
+  context.beginPath();
+  context.arc(x, y, r + 7, elapsed * 0.8, elapsed * 0.8 + Math.PI * 2);
+  context.stroke();
+  context.setLineDash([]);
+  context.globalAlpha = 1;
+  // Name plate.
+  context.font = font(13.5, 'bold');
+  const label = `◎ ${gate.name}`;
+  const w = Math.max(context.measureText(label).width, context.measureText('wormhole · fly through').width) + 18;
+  context.fillStyle = 'rgba(5, 8, 18, 0.72)';
+  roundRect(x - w / 2, y + r + 14, w, 36, 8);
+  context.fill();
+  context.strokeStyle = gate.color + '99';
+  context.lineWidth = 1;
+  roundRect(x - w / 2, y + r + 14, w, 36, 8);
+  context.stroke();
+  text(label, x, y + r + 30, 13.5, gate.color, 'center', 'bold');
+  text(ready ? 'wormhole · fly through' : 'wormhole · recharging', x, y + r + 45, 11, PALETTE.muted, 'center');
+}
+
+/** Comet Vesper: an icy head with a long double tail streaming away from the sun.
+ *  Skimming it harvests ice for oxygen (world.js owns the rule). */
+export function drawComet(gfx, comet, sun, elapsed) {
+  const context = gfx.ctx;
+  const { text } = gfx;
+  const away = Math.atan2(comet.y - sun.y, comet.x - sun.x);
+  const tailLen = 190;
+  // Ion tail: straight, blue, away from the sun. Dust tail: curved, pale gold.
+  for (const [spread, color, width] of [[0, 'rgba(120, 200, 255, 0.65)', 6], [0.16, 'rgba(255, 230, 180, 0.45)', 11], [-0.13, 'rgba(160, 230, 255, 0.4)', 8]]) {
+    const a = away + spread + 0.05 * Math.sin(elapsed * 2 + spread * 20);
+    const grad = context.createLinearGradient(comet.x, comet.y, comet.x + Math.cos(a) * tailLen, comet.y + Math.sin(a) * tailLen);
+    grad.addColorStop(0, color);
+    grad.addColorStop(1, 'rgba(120, 200, 255, 0)');
+    context.strokeStyle = grad;
+    context.lineWidth = width;
+    context.lineCap = 'round';
+    context.beginPath();
+    context.moveTo(comet.x, comet.y);
+    context.quadraticCurveTo(
+      comet.x + Math.cos(a) * tailLen * 0.55,
+      comet.y + Math.sin(a) * tailLen * 0.55,
+      comet.x + Math.cos(a + spread * 0.7) * tailLen,
+      comet.y + Math.sin(a + spread * 0.7) * tailLen,
+    );
+    context.stroke();
+  }
+  context.lineCap = 'butt';
+  const glow = context.createRadialGradient(comet.x, comet.y, 0, comet.x, comet.y, 30);
+  glow.addColorStop(0, 'rgba(200, 240, 255, 0.85)');
+  glow.addColorStop(1, 'rgba(160, 220, 255, 0)');
+  context.fillStyle = glow;
+  context.beginPath();
+  context.arc(comet.x, comet.y, 30, 0, Math.PI * 2);
+  context.fill();
+  const head = context.createRadialGradient(comet.x - 3, comet.y - 3, 1, comet.x, comet.y, 10);
+  head.addColorStop(0, '#ffffff');
+  head.addColorStop(0.6, '#cfeeff');
+  head.addColorStop(1, '#7fb2d8');
+  context.fillStyle = head;
+  context.beginPath();
+  context.arc(comet.x, comet.y, 9, 0, Math.PI * 2);
+  context.fill();
+  text('☄ Comet Vesper', comet.x, comet.y - 20, 12.5, '#aee6ff', 'center', 'bold');
 }
 
 export function drawPlanet(gfx, body, sun, elapsed) {
@@ -171,7 +313,30 @@ export function drawPlanet(gfx, body, sun, elapsed) {
   context.globalAlpha = 1;
   context.fillStyle = shade;
   context.fillRect(x - r, y - r, r * 2, r * 2);
+  // City lights on the jungle world's night side: someone down there is awake.
+  if (body.name === 'Talmar') {
+    for (let i = 0; i < 16; i += 1) {
+      const a = body.band + i * 2.39996;
+      const rr = r * (0.25 + 0.65 * ((i * 37) % 10) / 10);
+      const lx = x + Math.cos(a) * rr;
+      const ly = y + Math.sin(a) * rr;
+      const facing = Math.cos(Math.atan2(ly - y, lx - x) - sunAngle);
+      if (facing > 0.15) continue; // day side: lights washed out
+      context.fillStyle = 'rgba(255, 214, 130, 0.9)';
+      context.beginPath();
+      context.arc(lx, ly, 1.3, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
   context.restore();
+  // Rim light: a bright limb arc on the sunward side.
+  context.strokeStyle = body.light;
+  context.globalAlpha = 0.75;
+  context.lineWidth = 2.4;
+  context.beginPath();
+  context.arc(x, y, r - 1, sunAngle - 1.05, sunAngle + 1.05);
+  context.stroke();
+  context.globalAlpha = 1;
   // Rings in front of the globe.
   if (body.ring) {
     context.save();
