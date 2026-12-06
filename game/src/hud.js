@@ -85,7 +85,7 @@ export function drawHud(gfx, state, scanReady) {
   context.stroke();
   text('SCAN  [E]', b.x + b.w / 2, b.y + 30, 18, scanReady ? '#c8ffd8' : PALETTE.muted, 'center', 'bold');
   // Hint line under the button.
-  text('Click = nav target · ↑ thrust · Shift boost · E scan · Tab chart', b.x + b.w + 16, b.y + 30, 13.5, PALETTE.muted, 'left');
+  text('Click = nav · ↑ thrust · Shift boost · E scan · F resonance · ◎ gates · Tab chart', b.x + b.w + 16, b.y + 30, 13.5, PALETTE.muted, 'left');
 }
 
 /** Last scan readout card, bottom-right of the playfield: what the scan answered. */
@@ -164,22 +164,22 @@ export function drawLog(gfx, state) {
     context.fillText('Nothing found yet.', LOG_PANEL.x + 34, y);
   }
   // Contracts block: side goals that pay for detours.
-  const cy = 452;
+  const cy = 436;
   context.fillStyle = PALETTE.panelBorder;
   context.fillRect(LOG_PANEL.x + 18, cy - 18, LOG_PANEL.width - 36, 1);
   text('CONTRACTS', LOG_PANEL.x + 18, cy + 2, 13, PALETTE.contract, 'left', 'bold');
   (state.contracts || []).forEach((c, i) => {
-    const yy = cy + 24 + i * 34;
+    const yy = cy + 22 + i * 29;
     text(c.done ? '✓' : '○', LOG_PANEL.x + 18, yy, 14, c.done ? PALETTE.scan : PALETTE.muted, 'left', 'bold');
     text(c.text, LOG_PANEL.x + 38, yy, 12.5, c.done ? PALETTE.muted : PALETTE.text, 'left');
-    text(c.reward, LOG_PANEL.x + 38, yy + 15, 11.5, PALETTE.gold, 'left');
+    text(c.reward, LOG_PANEL.x + 38, yy + 14, 11.5, PALETTE.gold, 'left');
   });
   drawMinimap(gfx, state);
   // Footer: controls reminder.
   context.fillStyle = PALETTE.muted;
   context.font = font(12);
   context.fillText('↑ thrust · ←→ steer · Shift boost · E scan', LOG_PANEL.x + 18, FIELD.height - 28);
-  context.fillText('Click nav · Tab chart · P pause · M mute', LOG_PANEL.x + 18, FIELD.height - 10);
+  context.fillText('F resonance · ◎ gates · Tab chart · P pause', LOG_PANEL.x + 18, FIELD.height - 10);
 }
 
 /** Sector minimap in the log panel: sun, bodies, ship and nav line at a glance. */
@@ -205,6 +205,16 @@ export function drawMinimap(gfx, state) {
   for (const b of state.bodies) {
     context.fillStyle = b.charted ? PALETTE.gold : (b.kind === 'anomaly' ? '#c9a6ff' : PALETTE.accent);
     context.beginPath(); context.arc(sx(b.x), sy(b.y), b.charted ? 3.4 : 2.8, 0, Math.PI * 2); context.fill();
+  }
+  // Gates + comet on the minimap, so the shortcuts are always in view.
+  for (const gate of state.gates || []) {
+    context.strokeStyle = gate.color;
+    context.lineWidth = 1.8;
+    context.beginPath(); context.arc(sx(gate.x), sy(gate.y), 4.6, 0, Math.PI * 2); context.stroke();
+  }
+  if (state.comet) {
+    context.fillStyle = '#cfeeff';
+    context.beginPath(); context.arc(sx(state.comet.x), sy(state.comet.y), 3, 0, Math.PI * 2); context.fill();
   }
   if (state.navTarget) {
     context.strokeStyle = PALETTE.route;
