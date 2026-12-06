@@ -1,6 +1,8 @@
 // The game's rules and state, with no drawing and no browser in it: the survey ship, the
-// seeded sector (a sun, six planets, three anomalies, crystals and fuel canisters), scanning,
-// signal-event choices, survey streaks, corona fuel-scooping and boost,
+// seeded sector (a sun, six planets, three anomalies, crystals and fuel canisters), scanning
+// with a resonance timing bonus, signal-event choices, survey streaks, corona fuel-scooping,
+// boost, a wormhole gate pair, gravity wells with a predicted trajectory, and a comet whose
+// tail can be harvested for oxygen,
 // the discovery log, fuel, score and the win/lose conditions. step() advances one fixed step
 // and returns what happened as bit flags, so the caller can react without the world knowing
 // about screens or sound. The sector is rebuilt from the same seed on every reset, so a
@@ -19,6 +21,9 @@ export const EVENT_WIN = 8;
 export const EVENT_OVER = 16;
 export const EVENT_LOW_FUEL = 32;
 export const EVENT_SIGNAL = 64;
+export const EVENT_GATE = 128;
+export const EVENT_COMET = 256;
+export const EVENT_RESONANCE = 512;
 
 const SUN = { x: 560, y: 340, radius: 46 };
 
@@ -42,6 +47,7 @@ const CONTRACT_DEFS = [
   { id: 'giant', text: 'Chart the gas giant Pyralis', reward: '+150 pts · +16 fuel' },
   { id: 'aether5', text: 'Collect 5 Aether crystals', reward: '+120 pts' },
   { id: 'anomalies', text: 'Chart all 3 anomalies', reward: '+200 pts · hull +25' },
+  { id: 'gate', text: 'Ride an Aether Gate', reward: '+100 pts · cross the sector free' },
 ];
 
 const CRYSTAL_COUNT = 15;
@@ -72,13 +78,21 @@ export function createWorld(seed) {
     asteroids: [],
     particles: [],
     contracts: [],
+    gates: [],
+    gateCooldown: 0,
+    gateTransits: 0,
+    comet: { x: 0, y: 0, vx: 0, vy: 0, harvestCooldown: 0 },
+    shake: 0,
+    flash: 0,
+    resonanceAttempted: false,
+    resonanceResult: '',
     pendingEvent: null,
     eventsSeen: [],
     popups: [],
     streak: 0,
     lastChartAt: -999,
     scooping: false,
-    scoreParts: { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 },
+    scoreParts: { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, gates: 0, resonance: 0, comet: 0, fuelBonus: 0 },
     fuel: FUEL_START,
     oxygen: OXYGEN_START,
     hull: HULL_START,
@@ -210,6 +224,42 @@ export function createWorld(seed) {
         seed: random(),
       });
     }
+    // Extra faint stars last, so their dice never move anything placed above.
+    for (let i = 0; i < 130; i += 1) {
+      state.stars.push({
+        x: random() * FIELD.width,
+        y: random() * FIELD.height,
+        r: 0.4 + random() * 1.1,
+        tw: random() * Math.PI * 2,
+        bright: 0.25 + random() * 0.55,
+        layer: i % 3,
+        tint: ['#ffffff', '#cfe4ff', '#ffe9c4', '#ffc4e0'][i % 4],
+      });
+    }
+    // The Aether Gates: a wormhole pair on opposite sides of the sector. Fly into
+    // one and exit its twin with your velocity kept — the free crossing that makes
+    // route-planning a real choice. Placed last, clear of every body and the sun.
+    state.gates = [];
+    const gateDefs = [
+      { name: 'Gate Vesper', color: '#b678f2', zone: { x0: 90, x1: 330, y0: 120, y1: 300 } },
+      { name: 'Gate Ember', color: '#4de8d2', zone: { x0: 640, x1: 890, y0: 430, y1: 620 } },
+    ];
+    for (const def of gateDefs) {
+      let placed = null;
+      for (let attempt = 0; attempt < 80 && placed === null; attempt += 1) {
+        const x = def.zone.x0 + random() * (def.zone.x1 - def.zone.x0);
+        const y = def.zone.y0 + random() * (def.zone.y1 - def.zone.y0);
+        if (dist(x, y, SUN.x, SUN.y) < 190) continue;
+        if (dist(x, y, 150, 380) < 150) continue;
+        let ok = true;
+        for (const b of state.bodies) {
+          if (dist(x, y, b.x, b.y) < b.radius + 95) { ok = false; break; }
+        }
+        if (ok) placed = { x, y };
+      }
+      if (placed === null) placed = { x: (def.zone.x0 + def.zone.x1) / 2, y: (def.zone.y0 + def.zone.y1) / 2 };
+      state.gates.push({ name: def.name, color: def.color, x: placed.x, y: placed.y, radius: 26 });
+    }
   }
 
   function reset() {
@@ -236,7 +286,14 @@ export function createWorld(seed) {
     state.streak = 0;
     state.lastChartAt = -999;
     state.scooping = false;
-    state.scoreParts = { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 };
+    state.scoreParts = { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, gates: 0, resonance: 0, comet: 0, fuelBonus: 0 };
+    state.gateCooldown = 0;
+    state.gateTransits = 0;
+    state.comet.harvestCooldown = 0;
+    state.shake = 0;
+    state.flash = 0;
+    state.resonanceAttempted = false;
+    state.resonanceResult = '';
     state.crystalsCollected = 0;
     state.score = 0;
     state.charted = 0;
@@ -251,13 +308,106 @@ export function createWorld(seed) {
     state.navTarget = null;
     state.message = '';
     state.messageTimer = 0;
+    updateComet();
     log('Survey launched. Sector Aether-7: 6 planets, 3 anomalies.', 'info');
+    log('Aether Gates charted — fly through one, exit its twin. Comet Vesper is on its long orbit: skim its tail for O₂.', 'anomaly');
     log('Contracts posted. Watch fuel, O₂ and hull.', 'contract');
   }
 
   /** Current scanner reach; the long-range upgrade stretches it. */
   function scanRange() {
     return state.upgrades.includes('scanner') ? SCAN_RANGE_UPGRADED : SCAN_RANGE;
+  }
+
+  /**
+   * Gravity: Aether Prime and the gas giant Pyralis pull the ship, gently enough
+   * that thrust always wins but strongly enough that a corona skim becomes a real
+   * slingshot and a lazy drift near the giant curves. Returns [ax, ay] in px/s².
+   */
+  function gravityAccel(x, y) {
+    let ax = 0;
+    let ay = 0;
+    const wells = [{ x: SUN.x, y: SUN.y, mu: 260000, range: 300 }];
+    const giant = state.bodies.find((b) => b.name === 'Pyralis');
+    if (giant) wells.push({ x: giant.x, y: giant.y, mu: 90000, range: 200 });
+    for (const w of wells) {
+      const dx = w.x - x;
+      const dy = w.y - y;
+      const d = Math.hypot(dx, dy);
+      if (d < 30 || d > w.range) continue;
+      const a = Math.min(30, w.mu / (d * d));
+      ax += (dx / d) * a;
+      ay += (dy / d) * a;
+    }
+    return [ax, ay];
+  }
+
+  /**
+   * Where inertia plus gravity will take the ship over the next ~2.2 s with no
+   * thrust — the dotted trajectory the helm draws, so a slingshot can be aimed.
+   */
+  function predictPath() {
+    const ship = state.ship;
+    const points = [];
+    let { x, y, vx, vy } = ship;
+    const dt = 1 / 30;
+    for (let i = 0; i < 66; i += 1) {
+      const [ax, ay] = gravityAccel(x, y);
+      vx = (vx + ax * dt) * Math.max(0, 1 - SHIP.drag * dt);
+      vy = (vy + ay * dt) * Math.max(0, 1 - SHIP.drag * dt);
+      x += vx * dt;
+      y += vy * dt;
+      if (i % 3 === 2) points.push({ x, y });
+    }
+    return points;
+  }
+
+  /** Comet Vesper on its long ellipse around Aether Prime; position is a pure
+   *  function of the survey clock, so every run and screenshot agrees. */
+  function updateComet() {
+    const ang = 0.7 + state.elapsed * 0.055;
+    const rx = 335;
+    const ry = 238;
+    state.comet.x = SUN.x + Math.cos(ang) * rx;
+    state.comet.y = SUN.y + Math.sin(ang) * ry;
+    state.comet.vx = -Math.sin(ang) * rx * 0.055;
+    state.comet.vy = Math.cos(ang) * ry * 0.055;
+  }
+
+  /**
+   * The resonance tuner: while a scan channels, a marker sweeps a bar and each
+   * body has a green zone. One press of F (or E again) per scan — land the marker
+   * in the green for a perfect resonance: +50 pts and the channel surges.
+   */
+  function resonanceInfo() {
+    if (!state.scanning) return null;
+    const body = state.scanning;
+    const seed = body.band !== undefined ? body.band : body.phase || 0;
+    const center = 0.28 + 0.44 * ((seed * 7.13) % 1);
+    const sweep = (state.elapsed * 0.55) % 2;
+    const marker = sweep < 1 ? sweep : 2 - sweep;
+    return { marker, center, half: 0.09, attempted: state.resonanceAttempted, result: state.resonanceResult };
+  }
+
+  function attemptResonance() {
+    const info = resonanceInfo();
+    if (!info || info.attempted) return 0;
+    state.resonanceAttempted = true;
+    const body = state.scanning;
+    if (Math.abs(info.marker - info.center) <= info.half) {
+      state.resonanceResult = 'perfect';
+      state.score += 50;
+      state.scoreParts.resonance += 50;
+      state.scanProgress = Math.min(1, state.scanProgress + 0.35);
+      state.shake = Math.max(state.shake, 0.12);
+      popup(body.x, body.y - body.radius - 52, 'PERFECT RESONANCE +50', '#7CFC9A');
+      burst(body.x, body.y, '#7CFC9A', 18, 70);
+      log(`Perfect resonance on ${body.name} — channel surging, +50 pts.`, 'win');
+      return EVENT_RESONANCE;
+    }
+    state.resonanceResult = 'missed';
+    popup(body.x, body.y - body.radius - 52, 'resonance missed', '#9aa7c4');
+    return 0;
   }
 
   function burst(x, y, color, count, speed) {
@@ -284,6 +434,7 @@ export function createWorld(seed) {
     if (id === 'giant') { state.score += 150; state.scoreParts.contracts += 150; state.fuel = Math.min(FUEL_START, state.fuel + 16); }
     if (id === 'aether5') { state.score += 120; state.scoreParts.contracts += 120; }
     if (id === 'anomalies') { state.score += 200; state.scoreParts.contracts += 200; state.hull = Math.min(HULL_START, state.hull + 25); }
+    if (id === 'gate') { state.score += 100; state.scoreParts.contracts += 100; }
     popup(state.ship.x, state.ship.y - 34, 'CONTRACT ✓', '#ff9de2');
     log(`Contract complete: ${c.text} (${c.reward})`, 'contract');
   }
@@ -321,6 +472,8 @@ export function createWorld(seed) {
     }
     state.scanning = found.body;
     state.scanProgress = 0;
+    state.resonanceAttempted = false;
+    state.resonanceResult = '';
     return 0;
   }
 
@@ -418,6 +571,11 @@ export function createWorld(seed) {
       return 0;
     }
     state.elapsed += dt;
+    updateComet();
+    if (state.gateCooldown > 0) state.gateCooldown = Math.max(0, state.gateCooldown - dt);
+    if (state.comet.harvestCooldown > 0) state.comet.harvestCooldown = Math.max(0, state.comet.harvestCooldown - dt);
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt);
+    if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 1.6);
     if (state.scanCooldown > 0) state.scanCooldown = Math.max(0, state.scanCooldown - dt);
     if (state.scanFlash > 0) state.scanFlash = Math.max(0, state.scanFlash - dt);
     if (state.messageTimer > 0) state.messageTimer = Math.max(0, state.messageTimer - dt);
@@ -427,8 +585,22 @@ export function createWorld(seed) {
     let turn = ctl.turn || 0;
     let thrust = !!ctl.thrust;
     if (ctl.auto && state.navTarget && !harmless) {
-      const dx = state.navTarget.x - ship.x;
-      const dy = state.navTarget.y - ship.y;
+      // The autopilot prices the Aether Gates too: when crossing via a gate pair
+      // is clearly shorter than flying direct, it steers for the near gate and
+      // lets the transit drop it beside the far one.
+      let aim = state.navTarget;
+      let viaGate = false;
+      const direct = dist(ship.x, ship.y, aim.x, aim.y);
+      if (state.gates.length === 2 && state.gateCooldown <= 0) {
+        for (let i = 0; i < 2; i += 1) {
+          const near = state.gates[i];
+          const far = state.gates[1 - i];
+          const via = dist(ship.x, ship.y, near.x, near.y) + dist(far.x, far.y, aim.x, aim.y);
+          if (via < direct - 110) { aim = near; viaGate = true; }
+        }
+      }
+      const dx = aim.x - ship.x;
+      const dy = aim.y - ship.y;
       const d = Math.hypot(dx, dy);
       const want = Math.atan2(dy, dx);
       const diff = angleDiff(want, ship.angle);
@@ -437,12 +609,12 @@ export function createWorld(seed) {
       // then coast (drift is free) and brake gently on final approach.
       const closing = (ship.vx * dx + ship.vy * dy) / Math.max(1, d);
       const desired = Math.min(SHIP.maxSpeed, 26 + d * 0.55);
-      thrust = Math.abs(diff) < 0.55 && d > 46 && closing < desired;
-      if (d < 120 && closing > desired + 26) {
+      thrust = Math.abs(diff) < 0.55 && (d > 46 || viaGate) && closing < desired;
+      if (!viaGate && d < 120 && closing > desired + 26) {
         ship.vx *= Math.max(0, 1 - 1.7 * dt);
         ship.vy *= Math.max(0, 1 - 1.7 * dt);
       }
-      if (d <= 42) state.navTarget = null;
+      if (d <= 42 && !viaGate) state.navTarget = null;
       const near = nearestScannable();
       if (near && near.edge <= scanRange()) events |= tryScan();
     }
@@ -516,7 +688,8 @@ export function createWorld(seed) {
     state.particles = state.particles.filter((p) => p.life > 0);
     for (const p of state.popups) { p.y -= 26 * dt; p.life -= dt; }
     state.popups = state.popups.filter((p) => p.life > 0);
-    if (ctl.scan && !harmless) events |= tryScan();
+    // E/F starts a scan — or, mid-channel, strikes the resonance tuner.
+    if (ctl.scan && !harmless) events |= state.scanning ? attemptResonance() : tryScan();
     // Scan channel: progress only while the target stays inside scanner range.
     if (state.scanning && !harmless) {
       const b = state.scanning;
@@ -536,7 +709,10 @@ export function createWorld(seed) {
       }
     }
 
-    // Gentle drag and a speed cap.
+    // Gravity bends the drift; then gentle drag and a speed cap.
+    const [gax, gay] = gravityAccel(ship.x, ship.y);
+    ship.vx += gax * dt;
+    ship.vy += gay * dt;
     ship.vx *= Math.max(0, 1 - SHIP.drag * dt);
     ship.vy *= Math.max(0, 1 - SHIP.drag * dt);
     const speed = Math.hypot(ship.vx, ship.vy);
@@ -596,6 +772,48 @@ export function createWorld(seed) {
           events |= EVENT_CANISTER;
         }
       }
+      // Aether Gate transit: enter one gate, exit its twin keeping your velocity.
+      // The cooldown stops the exit gate from swallowing you straight back.
+      if (state.gateCooldown <= 0 && state.gates.length === 2) {
+        for (let i = 0; i < 2; i += 1) {
+          const gate = state.gates[i];
+          if (dist(ship.x, ship.y, gate.x, gate.y) < gate.radius) {
+            const twin = state.gates[1 - i];
+            burst(gate.x, gate.y, gate.color, 26, 110);
+            const speed = Math.hypot(ship.vx, ship.vy) || 1;
+            ship.x = twin.x + (ship.vx / speed) * (twin.radius + 14);
+            ship.y = twin.y + (ship.vy / speed) * (twin.radius + 14);
+            burst(twin.x, twin.y, twin.color, 26, 110);
+            state.gateCooldown = 3;
+            state.gateTransits += 1;
+            state.shake = 0.35;
+            state.flash = 0.55;
+            if (state.gateTransits === 1) {
+              state.score += 75;
+              state.scoreParts.gates += 75;
+              popup(ship.x, ship.y - 40, 'GATE TRANSIT +75', twin.color);
+              log(`Gate transit charted: ${gate.name} → ${twin.name}, velocity kept. +75 pts`, 'anomaly');
+              completeContract('gate');
+            } else {
+              popup(ship.x, ship.y - 40, `${gate.name} → ${twin.name}`, twin.color);
+              log(`Gate transit: ${gate.name} → ${twin.name}.`, 'anomaly');
+            }
+            events |= EVENT_GATE;
+            break;
+          }
+        }
+      }
+      // Comet Vesper: skim the head/tail and the ice tops up oxygen, once a pass.
+      if (state.comet.harvestCooldown <= 0 && dist(ship.x, ship.y, state.comet.x, state.comet.y) < 50) {
+        state.comet.harvestCooldown = 25;
+        state.oxygen = Math.min(OXYGEN_START, state.oxygen + 18);
+        state.score += 60;
+        state.scoreParts.comet += 60;
+        popup(state.comet.x, state.comet.y - 30, 'COMET ICE +18 O₂ · +60', '#aee6ff');
+        burst(state.comet.x, state.comet.y, '#aee6ff', 16, 65);
+        log('Skimmed Comet Vesper: ice harvested, +18 O₂, +60 pts.', 'crystal');
+        events |= EVENT_COMET;
+      }
       if (state.fuel <= 20 && !state.lowFuelWarned) {
         state.lowFuelWarned = true;
         log('Warning: fuel low. Finish the survey soon.', 'warn');
@@ -606,5 +824,5 @@ export function createWorld(seed) {
   }
 
   reset();
-  return { state, reset, step, tryScan, nearestScannable, scanRange, resolveEvent, SUN, log };
+  return { state, reset, step, tryScan, nearestScannable, scanRange, resolveEvent, predictPath, resonanceInfo, SUN, log };
 }
