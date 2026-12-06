@@ -1,5 +1,6 @@
 // The game's rules and state, with no drawing and no browser in it: the survey ship, the
 // seeded sector (a sun, six planets, three anomalies, crystals and fuel canisters), scanning,
+// signal-event choices, survey streaks, corona fuel-scooping and boost,
 // the discovery log, fuel, score and the win/lose conditions. step() advances one fixed step
 // and returns what happened as bit flags, so the caller can react without the world knowing
 // about screens or sound. The sector is rebuilt from the same seed on every reset, so a
@@ -9,6 +10,7 @@ import {
   OXYGEN_PER_SECOND, OXYGEN_START, PLANET_SCORE, SCAN_RANGE, SCAN_RANGE_UPGRADED, SHIP, UPGRADE_AT,
 } from './config.js';
 import { createRandom } from './random.js';
+import { applySignalChoice, signalEventAt } from './events.js';
 
 export const EVENT_SCAN = 1;
 export const EVENT_CRYSTAL = 2;
@@ -16,6 +18,7 @@ export const EVENT_CANISTER = 4;
 export const EVENT_WIN = 8;
 export const EVENT_OVER = 16;
 export const EVENT_LOW_FUEL = 32;
+export const EVENT_SIGNAL = 64;
 
 const SUN = { x: 560, y: 340, radius: 46 };
 
@@ -60,7 +63,7 @@ function dist(ax, ay, bx, by) {
 export function createWorld(seed) {
   const state = {
     seed,
-    ship: { x: 0, y: 0, vx: 0, vy: 0, angle: 0, thrusting: false },
+    ship: { x: 0, y: 0, vx: 0, vy: 0, angle: 0, thrusting: false, boosting: false, bank: 0 },
     bodies: [],
     crystals: [],
     canisters: [],
@@ -69,6 +72,13 @@ export function createWorld(seed) {
     asteroids: [],
     particles: [],
     contracts: [],
+    pendingEvent: null,
+    eventsSeen: [],
+    popups: [],
+    streak: 0,
+    lastChartAt: -999,
+    scooping: false,
+    scoreParts: { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 },
     fuel: FUEL_START,
     oxygen: OXYGEN_START,
     hull: HULL_START,
@@ -210,6 +220,8 @@ export function createWorld(seed) {
     state.ship.vy = 0;
     state.ship.angle = -0.5;
     state.ship.thrusting = false;
+    state.ship.boosting = false;
+    state.ship.bank = 0;
     state.fuel = FUEL_START;
     state.oxygen = OXYGEN_START;
     state.hull = HULL_START;
@@ -218,6 +230,13 @@ export function createWorld(seed) {
     state.hazard = '';
     state.particles = [];
     state.contracts = CONTRACT_DEFS.map((c) => ({ ...c, done: false }));
+    state.pendingEvent = null;
+    state.eventsSeen = [];
+    state.popups = [];
+    state.streak = 0;
+    state.lastChartAt = -999;
+    state.scooping = false;
+    state.scoreParts = { bodies: 0, crystals: 0, contracts: 0, streak: 0, events: 0, fuelBonus: 0 };
     state.crystalsCollected = 0;
     state.score = 0;
     state.charted = 0;
@@ -252,13 +271,20 @@ export function createWorld(seed) {
     if (state.particles.length > 260) state.particles.splice(0, state.particles.length - 260);
   }
 
+  /** A floating score readout where the points landed: a discovery you can see. */
+  function popup(x, y, text, color) {
+    state.popups.push({ x, y, text, color: color || '#f2c94c', life: 1.7, maxLife: 1.7 });
+    if (state.popups.length > 12) state.popups.splice(0, state.popups.length - 12);
+  }
+
   function completeContract(id) {
     const c = state.contracts.find((k) => k.id === id);
     if (!c || c.done) return;
     c.done = true;
-    if (id === 'giant') { state.score += 150; state.fuel = Math.min(FUEL_START, state.fuel + 16); }
-    if (id === 'aether5') state.score += 120;
-    if (id === 'anomalies') { state.score += 200; state.hull = Math.min(HULL_START, state.hull + 25); }
+    if (id === 'giant') { state.score += 150; state.scoreParts.contracts += 150; state.fuel = Math.min(FUEL_START, state.fuel + 16); }
+    if (id === 'aether5') { state.score += 120; state.scoreParts.contracts += 120; }
+    if (id === 'anomalies') { state.score += 200; state.scoreParts.contracts += 200; state.hull = Math.min(HULL_START, state.hull + 25); }
+    popup(state.ship.x, state.ship.y - 34, 'CONTRACT ✓', '#ff9de2');
     log(`Contract complete: ${c.text} (${c.reward})`, 'contract');
   }
 
@@ -316,20 +342,63 @@ export function createWorld(seed) {
       log(`Charted ${body.name} — ${body.desc}. ${body.yield}. +${gained} pts`, 'anomaly');
     }
     state.score += gained;
+    state.scoreParts.bodies += gained;
+    popup(body.x, body.y - body.radius - 26, `+${gained}`, body.kind === 'planet' ? '#f2c94c' : '#c9a6ff');
+    // Survey streak: charting again within 30 s pays escalating bonus points, so a
+    // tight route that keeps the scanner busy beats a cautious one.
+    if (state.elapsed - state.lastChartAt <= 30) {
+      state.streak += 1;
+      const bonus = Math.min(100, 25 * state.streak);
+      state.score += bonus;
+      state.scoreParts.streak += bonus;
+      log(`Survey streak ×${state.streak} — quick charting +${bonus} pts`, 'win');
+      popup(body.x, body.y - body.radius - 48, `STREAK ×${state.streak} +${bonus}`, '#7CFC9A');
+    } else {
+      state.streak = 0;
+    }
+    state.lastChartAt = state.elapsed;
     // Discoveries change the next move: air, fuel, hull and Aether come from the chart.
     if (body.name === 'Talmar' || body.name === 'Nerev') state.oxygen = Math.min(OXYGEN_START, state.oxygen + 20);
     if (body.name === 'Kessho') state.oxygen = Math.min(OXYGEN_START, state.oxygen + 14);
     if (body.name === 'Derelict Ark') state.hull = Math.min(HULL_START, state.hull + 25);
-    if (body.name === 'Aether Rift') { state.crystalsCollected += 3; state.score += 75; }
+    if (body.name === 'Aether Rift') { state.crystalsCollected += 3; state.score += 75; state.scoreParts.crystals += 75; }
+    if (state.crystalsCollected >= 5) completeContract('aether5');
     if (body.name === 'Pyralis') completeContract('giant');
     if (state.bodies.filter((b) => b.kind === 'anomaly' && b.charted).length === 3) completeContract('anomalies');
     checkUpgrades();
     if (state.charted === state.totalBodies) {
-      state.score += Math.round(state.fuel) * FUEL_BONUS_PER_UNIT;
-      log(`Survey complete! Fuel bonus +${Math.round(state.fuel) * FUEL_BONUS_PER_UNIT} pts`, 'win');
+      const fuelBonus = Math.round(state.fuel) * FUEL_BONUS_PER_UNIT;
+      state.score += fuelBonus;
+      state.scoreParts.fuelBonus += fuelBonus;
+      log(`Survey complete! Fuel bonus +${fuelBonus} pts`, 'win');
       return EVENT_SCAN | EVENT_WIN;
     }
+    // A signal event answers some discoveries: the sector offers a choice, and the
+    // survey waits (the caller holds the clock) until the captain picks.
+    const signal = signalEventAt(state.charted);
+    if (signal && !state.eventsSeen.includes(signal.id)) {
+      state.eventsSeen.push(signal.id);
+      state.pendingEvent = signal;
+      log(`${signal.title} — awaiting your call, Captain.`, 'warn');
+      return EVENT_SCAN | EVENT_SIGNAL;
+    }
     return EVENT_SCAN;
+  }
+
+  /**
+   * Answer the pending signal event with option 0 or 1: the trade lands at once,
+   * the log records it, and the returned flags say whether the choice stranded or
+   * broke the ship. No pending event is a no-op.
+   */
+  function resolveEvent(optionIndex) {
+    const signal = state.pendingEvent;
+    if (!signal) return 0;
+    state.pendingEvent = null;
+    log(applySignalChoice(state, signal, optionIndex), 'contract');
+    if (state.crystalsCollected >= 5) completeContract('aether5');
+    popup(state.ship.x, state.ship.y - 40, signal.title.replace(/^[^A-Z]+/, ''), '#ff9de2');
+    if (state.fuel <= 0 || state.oxygen <= 0 || state.hull <= 0) return EVENT_OVER;
+    return 0;
   }
 
   /**
@@ -339,6 +408,15 @@ export function createWorld(seed) {
    */
   function step(dt, ctl, harmless) {
     let events = 0;
+    // While a signal event awaits the captain's call the survey clock holds: no
+    // drain, no drift — only the particle field and score popups settle.
+    if (state.pendingEvent && !harmless) {
+      for (const p of state.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+      state.particles = state.particles.filter((p) => p.life > 0);
+      for (const p of state.popups) { p.y -= 26 * dt; p.life -= dt; }
+      state.popups = state.popups.filter((p) => p.life > 0);
+      return 0;
+    }
     state.elapsed += dt;
     if (state.scanCooldown > 0) state.scanCooldown = Math.max(0, state.scanCooldown - dt);
     if (state.scanFlash > 0) state.scanFlash = Math.max(0, state.scanFlash - dt);
@@ -370,24 +448,41 @@ export function createWorld(seed) {
     }
 
     ship.angle += turn * SHIP.turnSpeed * dt;
+    // Banking: the hull leans into a turn and settles level, so steering reads on screen.
+    ship.bank += ((turn * 0.55) - ship.bank) * Math.min(1, 7 * dt);
     if (ctl.brake) {
       ship.vx *= Math.max(0, 1 - 3.2 * dt);
       ship.vy *= Math.max(0, 1 - 3.2 * dt);
     }
     ship.thrusting = false;
+    ship.boosting = false;
     if (thrust && state.fuel > 0 && !harmless) {
-      ship.vx += Math.cos(ship.angle) * SHIP.accel * dt;
-      ship.vy += Math.sin(ship.angle) * SHIP.accel * dt;
-      const burn = SHIP.fuelPerSecond * (state.upgrades.includes('ion') ? 0.65 : 1);
+      // Boost (Shift): near-double thrust at near-triple burn — crossing the sector
+      // fast is always available, and always priced.
+      const boost = !!ctl.boost;
+      const accel = SHIP.accel * (boost ? 1.9 : 1);
+      ship.vx += Math.cos(ship.angle) * accel * dt;
+      ship.vy += Math.sin(ship.angle) * accel * dt;
+      const burn = SHIP.fuelPerSecond * (state.upgrades.includes('ion') ? 0.65 : 1) * (boost ? 2.6 : 1);
       state.fuel = Math.max(0, state.fuel - burn * dt);
       ship.thrusting = true;
-      // Exhaust trail: two sparks a step behind the nozzle.
-      state.particles.push({
-        x: ship.x - Math.cos(ship.angle) * 16, y: ship.y - Math.sin(ship.angle) * 16,
-        vx: -Math.cos(ship.angle) * 60 + ship.vx * 0.3, vy: -Math.sin(ship.angle) * 60 + ship.vy * 0.3,
-        life: 0.55, maxLife: 0.55, color: '#ffb347', r: 2.6,
-      });
-      if (state.particles.length > 260) state.particles.splice(0, state.particles.length - 260);
+      ship.boosting = boost;
+      // Exhaust trail: sparks behind the nozzle, ion-blue once the ion drive is
+      // fitted, white-hot under boost; a longer plume the harder the burn.
+      const plume = boost ? 3 : 2;
+      for (let i = 0; i < plume; i += 1) {
+        const spread = (i - (plume - 1) / 2) * 0.16;
+        const back = ship.angle + Math.PI + spread;
+        state.particles.push({
+          x: ship.x - Math.cos(ship.angle) * 16, y: ship.y - Math.sin(ship.angle) * 16,
+          vx: Math.cos(back) * (boost ? 150 : 85) + ship.vx * 0.35,
+          vy: Math.sin(back) * (boost ? 150 : 85) + ship.vy * 0.35,
+          life: boost ? 0.8 : 0.65, maxLife: boost ? 0.8 : 0.65,
+          color: boost ? '#cfe9ff' : (state.upgrades.includes('ion') ? '#4de8d2' : '#ffb347'),
+          r: boost ? 3.1 : 2.6,
+        });
+      }
+      if (state.particles.length > 340) state.particles.splice(0, state.particles.length - 340);
       if (state.fuel <= 0) events |= EVENT_OVER;
     }
     // Oxygen always ticks; the sun's corona and the asteroid belt wear the hull.
@@ -396,8 +491,17 @@ export function createWorld(seed) {
       if (state.oxygen <= 0) events |= EVENT_OVER;
       state.hazard = '';
       if (dist(ship.x, ship.y, SUN.x, SUN.y) < SUN.radius + 64) {
+        // Corona scoop: skimming the sun refills the tanks while it cooks the hull —
+        // the risky shortcut when a route runs dry far from a canister.
         state.hull = Math.max(0, state.hull - 3.2 * dt);
-        state.hazard = '⚠ SOLAR CORONA — hull heating';
+        state.fuel = Math.min(FUEL_START, state.fuel + 1.7 * dt);
+        state.hazard = '☀ CORONA SCOOP — +fuel, hull heating';
+        if (!state.scooping) {
+          state.scooping = true;
+          log('Corona scoop: skimming Aether Prime for fuel. Hull is heating.', 'warn');
+        }
+      } else {
+        state.scooping = false;
       }
       for (const a of state.asteroids) {
         a.rot += a.spin * dt;
@@ -410,6 +514,8 @@ export function createWorld(seed) {
     }
     for (const p of state.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
     state.particles = state.particles.filter((p) => p.life > 0);
+    for (const p of state.popups) { p.y -= 26 * dt; p.life -= dt; }
+    state.popups = state.popups.filter((p) => p.life > 0);
     if (ctl.scan && !harmless) events |= tryScan();
     // Scan channel: progress only while the target stays inside scanner range.
     if (state.scanning && !harmless) {
@@ -434,9 +540,10 @@ export function createWorld(seed) {
     ship.vx *= Math.max(0, 1 - SHIP.drag * dt);
     ship.vy *= Math.max(0, 1 - SHIP.drag * dt);
     const speed = Math.hypot(ship.vx, ship.vy);
-    if (speed > SHIP.maxSpeed) {
-      ship.vx = (ship.vx / speed) * SHIP.maxSpeed;
-      ship.vy = (ship.vy / speed) * SHIP.maxSpeed;
+    const cap = SHIP.maxSpeed * (ship.boosting ? 1.5 : 1);
+    if (speed > cap) {
+      ship.vx = (ship.vx / speed) * cap;
+      ship.vy = (ship.vy / speed) * cap;
     }
     ship.x += ship.vx * dt;
     ship.y += ship.vy * dt;
@@ -468,6 +575,8 @@ export function createWorld(seed) {
           c.active = false;
           state.crystalsCollected += 1;
           state.score += CRYSTAL_VALUE;
+          state.scoreParts.crystals += CRYSTAL_VALUE;
+          popup(c.x, c.y - 20, `+${CRYSTAL_VALUE} ◆`, '#4de8d2');
           burst(c.x, c.y, '#4de8d2', 10, 55);
           log(`Aether crystal secured (+${CRYSTAL_VALUE} pts, ${state.crystalsCollected} total)`, 'crystal');
           if (state.crystalsCollected >= 5) completeContract('aether5');
@@ -482,6 +591,7 @@ export function createWorld(seed) {
           c.active = false;
           state.fuel = Math.min(FUEL_START, state.fuel + 25);
           state.oxygen = Math.min(OXYGEN_START, state.oxygen + 15);
+          popup(c.x, c.y - 22, '+25 fuel', '#ffb347');
           log('Supply canister recovered (+25 fuel, +15 O₂)', 'info');
           events |= EVENT_CANISTER;
         }
@@ -496,5 +606,5 @@ export function createWorld(seed) {
   }
 
   reset();
-  return { state, reset, step, tryScan, nearestScannable, scanRange, SUN, log };
+  return { state, reset, step, tryScan, nearestScannable, scanRange, resolveEvent, SUN, log };
 }
