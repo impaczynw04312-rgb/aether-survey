@@ -8,8 +8,8 @@
 import { BEST_KEY, DEFAULT_SEED, STEP } from './config.js';
 import { createRandom } from './random.js';
 import {
-  createWorld, EVENT_CANISTER, EVENT_CRYSTAL, EVENT_LOW_FUEL, EVENT_OVER, EVENT_SCAN,
-  EVENT_SIGNAL, EVENT_WIN,
+  createWorld, EVENT_CANISTER, EVENT_COMET, EVENT_CRYSTAL, EVENT_GATE, EVENT_LOW_FUEL,
+  EVENT_OVER, EVENT_RESONANCE, EVENT_SCAN, EVENT_SIGNAL, EVENT_WIN,
 } from './world.js';
 import {
   ACTION_CHOICE_1, ACTION_CHOICE_2, ACTION_CONFIRM, ACTION_MAP, ACTION_MUTE, ACTION_PAUSE,
@@ -54,7 +54,11 @@ function runShot(name) {
   const scene = stageShot(name, world);
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, world.SUN, scene.screen, scene.best, { scanReady: scene.scanReady || false });
+    renderer.draw(world.state, world.SUN, scene.screen, scene.best, {
+      scanReady: scene.scanReady || false,
+      predicted: world.predictPath(),
+      resonance: world.resonanceInfo(),
+    });
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -214,6 +218,15 @@ function runGame() {
       audio.signal();
       announce(`${world.state.pendingEvent.title}. Press 1 or 2, or click an option.`);
     }
+    if (events & EVENT_GATE) {
+      audio.gate();
+      announce('Gate transit. You exit the twin gate with your velocity kept.');
+    }
+    if (events & EVENT_RESONANCE) audio.resonance();
+    if (events & EVENT_COMET) {
+      audio.comet();
+      announce('Comet ice harvested. Oxygen topped up.');
+    }
     if (events & EVENT_CRYSTAL) audio.crystal();
     if (events & EVENT_CANISTER) audio.canister();
     if (events & EVENT_LOW_FUEL) audio.lowFuel();
@@ -235,7 +248,11 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(world.state, world.SUN, screen, best, { scanReady: scanReady() });
+    renderer.draw(world.state, world.SUN, screen, best, {
+      scanReady: scanReady(),
+      predicted: world.predictPath(),
+      resonance: world.resonanceInfo(),
+    });
   }
 
   // Leaving the tab pauses a running game rather than letting fuel burn unseen.
