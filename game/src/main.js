@@ -1,15 +1,20 @@
 // Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
 // steps (several in a slow frame, none in a fast one), and the renderer paints what is there.
-// The game moves between five screens: title, play, paused, survey complete and out of fuel.
+// The game moves between five screens: title, play, paused, survey complete and out of fuel;
+// a signal event holds the play screen (and the clock) until the captain answers it.
 //
 // ?seed=N fixes the sector. ?shot=start|play|scan|win|end (with &seed=N) stages that scene
 // instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
 import { BEST_KEY, DEFAULT_SEED, STEP } from './config.js';
 import { createRandom } from './random.js';
 import {
-  createWorld, EVENT_CANISTER, EVENT_CRYSTAL, EVENT_LOW_FUEL, EVENT_OVER, EVENT_SCAN, EVENT_WIN,
+  createWorld, EVENT_CANISTER, EVENT_CRYSTAL, EVENT_LOW_FUEL, EVENT_OVER, EVENT_SCAN,
+  EVENT_SIGNAL, EVENT_WIN,
 } from './world.js';
-import { ACTION_CONFIRM, ACTION_MAP, ACTION_MUTE, ACTION_PAUSE, ACTION_SCAN, createInput } from './input.js';
+import {
+  ACTION_CHOICE_1, ACTION_CHOICE_2, ACTION_CONFIRM, ACTION_MAP, ACTION_MUTE, ACTION_PAUSE,
+  ACTION_SCAN, createInput,
+} from './input.js';
 import { createAudio } from './audio.js';
 import { createRenderer, SCREEN_MAP, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 import { stageShot } from './shots.js';
@@ -121,6 +126,16 @@ function runGame() {
       return;
     }
     if (screen !== SCREEN_PLAY) return;
+    // A pending signal event takes the click: its two option cards are the only
+    // live targets until the captain chooses.
+    if (world.state.pendingEvent) {
+      const rects = renderer.eventOptionRects();
+      const picked = rects.findIndex(
+        (r) => click.x >= r.x && click.x <= r.x + r.w && click.y >= r.y && click.y <= r.y + r.h,
+      );
+      if (picked >= 0) answerSignal(picked);
+      return;
+    }
     const b = renderer.scanButton;
     if (click.x >= b.x && click.x <= b.x + b.w && click.y >= b.y && click.y <= b.y + b.h) {
       pendingScan = true;
@@ -132,6 +147,16 @@ function runGame() {
       world.state.navTarget = { x: click.x, y: click.y };
       audio.click();
     }
+  }
+
+  /** Answer the pending signal event; a fatal trade ends the survey like a dry tank. */
+  function answerSignal(optionIndex) {
+    if (!world.state.pendingEvent) return;
+    audio.unlock();
+    audio.click();
+    const events = world.resolveEvent(optionIndex);
+    announce(world.state.log[world.state.log.length - 1]?.text || 'Signal answered.');
+    if (events & EVENT_OVER) endGame(false);
   }
 
   function handleActions() {
@@ -147,6 +172,10 @@ function runGame() {
       else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
     }
     if (actions & ACTION_SCAN && screen === SCREEN_PLAY) pendingScan = true;
+    if (screen === SCREEN_PLAY && world.state.pendingEvent) {
+      if (actions & ACTION_CHOICE_1) answerSignal(0);
+      else if (actions & ACTION_CHOICE_2) answerSignal(1);
+    }
     if (actions & ACTION_MAP) {
       if (screen === SCREEN_PLAY) { screen = SCREEN_MAP; announce('Star chart. Press Tab to return.'); }
       else if (screen === SCREEN_MAP) { screen = SCREEN_PLAY; announce('Playing.'); }
@@ -175,8 +204,16 @@ function runGame() {
     const auto = world.state.navTarget !== null;
     const doScan = pendingScan;
     pendingScan = false;
-    const events = world.step(STEP, { turn, thrust, brake: input.braking(), scan: doScan, auto }, false);
+    const events = world.step(
+      STEP,
+      { turn, thrust, brake: input.braking(), boost: input.boosting(), scan: doScan, auto },
+      false,
+    );
     if (events & EVENT_SCAN) audio.scan();
+    if (events & EVENT_SIGNAL) {
+      audio.signal();
+      announce(`${world.state.pendingEvent.title}. Press 1 or 2, or click an option.`);
+    }
     if (events & EVENT_CRYSTAL) audio.crystal();
     if (events & EVENT_CANISTER) audio.canister();
     if (events & EVENT_LOW_FUEL) audio.lowFuel();
