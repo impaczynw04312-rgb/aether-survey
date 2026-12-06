@@ -79,6 +79,17 @@ export function createAudio() {
     contract() {
       [880, 1175].forEach((f, i) => setTimeout(() => tone(f, 0.2, 'triangle', 0.07), i * 110));
     },
+    gate() {
+      tone(180, 0.45, 'sine', 0.1, 1400);
+      setTimeout(() => tone(1400, 0.35, 'sine', 0.07, 320), 160);
+    },
+    resonance() {
+      [1047, 1568, 2093].forEach((f, i) => setTimeout(() => tone(f, 0.28, 'triangle', 0.08), i * 80));
+    },
+    comet() {
+      tone(660, 0.3, 'triangle', 0.07, 990);
+      setTimeout(() => tone(1320, 0.25, 'sine', 0.05), 120);
+    },
     upgrade() {
       [660, 880, 1320].forEach((f, i) => setTimeout(() => tone(f, 0.22, 'sine', 0.07), i * 100));
     },
