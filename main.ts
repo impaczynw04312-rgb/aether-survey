@@ -5,9 +5,9 @@
 // writes /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
 // Pilot a survey ship across a seeded star sector, scan 6 planets and 3 anomalies, collect
 // Aether crystals, and finish the survey catalogue before the fuel runs out. Screenshots are
-// staged deterministically from the game itself (?shot=start|play|win|end&seed=20261204):
-// 1-cover.jpg is mid-flight beside a ringed planet, 2-title.jpg the title screen,
-// 3-scan.jpg a scan in progress with the discovery log, 4-win.jpg the completed survey.
+// staged deterministically from the game itself (?shot=play|event|scan|win&seed=20261204):
+// 1-cover.jpg is mid-route with the drive lit, 2-signal-event.jpg a signal-event choice,
+// 3-scan.jpg a scan channel mid-fill with the discovery log, 4-win.jpg the graded catalogue.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
