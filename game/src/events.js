@@ -82,8 +82,8 @@ export function signalChoiceIsSafe(state, event, optionIndex) {
  * a captain feels.
  */
 export function surveyorGrade(score, seconds) {
-  if (score >= 2600 && seconds <= 75) return { letter: 'S', title: 'Master Surveyor' };
-  if (score >= 2250) return { letter: 'A', title: 'Senior Surveyor' };
-  if (score >= 1900) return { letter: 'B', title: 'Surveyor' };
+  if (score >= 3300 && seconds <= 60) return { letter: 'S', title: 'Master Surveyor' };
+  if (score >= 2800) return { letter: 'A', title: 'Senior Surveyor' };
+  if (score >= 2200) return { letter: 'B', title: 'Surveyor' };
   return { letter: 'C', title: 'Junior Surveyor' };
 }
